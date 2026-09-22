@@ -186,6 +186,14 @@ class Settings(BaseSettings):
     # PostgreSQL only. Must be set via .env (or the environment) — no local
     # file-based fallback.
     database_url: str = "postgresql+pg8000://postgres:postgres@127.0.0.1:5432/proofline"
+    # Bounds how long the container's entrypoint (see Dockerfile, which runs
+    # `python -m app.db.wait_for_db` before `alembic upgrade head`) waits for
+    # Postgres to accept connections before giving up. Covers the ordinary
+    # "the db container is still starting" race in orchestrated startups
+    # (Compose/Kubernetes) without looping forever against a genuinely
+    # unreachable/misconfigured DATABASE_URL -- see app/db/wait_for_db.py.
+    db_wait_timeout_seconds: float = 30
+    db_wait_interval_seconds: float = 2
 
     # --- User accounts (register / login / password reset) ---
     # Signs session tokens and the short-lived "set password" token issued
@@ -267,7 +275,14 @@ class Settings(BaseSettings):
             raise ValueError("must be greater than zero")
         return value
 
-    @field_validator("cache_ttl_seconds", "llm_timeout_seconds", "qdrant_timeout_seconds", "sql_timeout_seconds")
+    @field_validator(
+        "cache_ttl_seconds",
+        "llm_timeout_seconds",
+        "qdrant_timeout_seconds",
+        "sql_timeout_seconds",
+        "db_wait_timeout_seconds",
+        "db_wait_interval_seconds",
+    )
     @classmethod
     def positive_floats(cls, value: float) -> float:
         if value <= 0:
