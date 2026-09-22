@@ -1,0 +1,20 @@
+# Keep secrets, local state and dev-only files OUT of the image. Without this file
+# `COPY . .` in the Dockerfile copied .env (API keys!), the whole .venv, the
+# SQLite/vector data directory and the tests into every image layer.
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+data/
+eval/history.jsonl
+tests/
+.git/
+.gitignore
+Dockerfile
+.dockerignore

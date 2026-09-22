@@ -1,0 +1,10 @@
+Proofline Sensor X200 -- Product Specification
+
+The Sensor X200 has a rated battery life of 18 hours of continuous
+monitoring on a single charge, and reaches 80% charge in 45 minutes using
+the included fast charger. It weighs 220 grams and carries an IP67
+waterproof rating, meaning it can be submerged in up to 1 meter of water
+for 30 minutes without damage.
+
+The X200 connects over Bluetooth 5.2 and stores up to 14 days of
+monitoring history on-device before syncing is required.

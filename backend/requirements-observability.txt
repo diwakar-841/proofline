@@ -1,0 +1,5 @@
+# Enables GET /metrics (Prometheus text-format exposition). Optional: the
+# app runs fine without it -- app/observability/metrics.py degrades to a
+# no-op recorder and an empty /metrics body when this isn't installed (see
+# that module's docstring). Referenced by app/config.py's metrics_enabled.
+prometheus-client>=0.20,<1

@@ -1,0 +1,3 @@
+# Required when VECTOR_STORE_MODE=qdrant. The client uses HTTP by default,
+# which avoids requiring a local Qdrant gRPC setup in Android Termux.
+qdrant-client>=1.12,<2

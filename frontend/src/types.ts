@@ -1,0 +1,193 @@
+export interface AuthUser {
+  id: string;
+  name: string;
+  username: string;
+  email: string;
+}
+
+export interface Citation {
+  index: number;
+  source: string | null;
+  modality: "text" | "image" | "pdf" | "structured" | null;
+  page: number | null;
+  score: number | null;
+  /** Only present for a "structured" citation -- the exact read-only SQL
+   * executed against the source table (see agents/structured_query.py). */
+  sql?: string | null;
+}
+
+/** Which chat mode answered a turn. "knowledge_base" (default): the
+ * original self-correcting RAG graph, answers only from retrieved/graded
+ * evidence. "general": a direct, ungrounded API-style answer with no
+ * knowledge-base retrieval at all. "hybrid": blends knowledge-base
+ * evidence with the model's own general knowledge in one answer. */
+export type ChatMode = "general" | "knowledge_base" | "hybrid";
+
+export interface TraceStep {
+  node: string;
+  detail: string;
+}
+
+export interface ClaimCheck {
+  claim: string;
+  supported: boolean;
+  citation_indices: number[];
+}
+
+export interface ModelCall {
+  role: string;
+  provider: string;
+  mode?: string;
+}
+
+export interface Message {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations: Citation[];
+  correction_trace: TraceStep[];
+  /** Per-claim verification detail persisted alongside the message (see
+   * GET /api/chat/conversations/{id}/messages) -- empty for messages
+   * recorded before this column existed. */
+  claims?: ClaimCheck[];
+  /** Per-turn trust signal persisted with the message (null for messages
+   * recorded before it was stored). */
+  groundedness_score?: number | null;
+  verified?: boolean | null;
+  created_at: string;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  created_at: string;
+  /** Summary fields derived from the run's stored messages (see
+   * GET /api/chat/conversations) -- what makes the runs list read as an
+   * evidence log instead of a plain chat-history list. */
+  message_count?: number;
+  /** Assistant turns in the run, and the distinct source files cited across
+   * them -- lets the Insights page total everything from ONE request. */
+  assistant_messages?: number;
+  sources?: string[];
+  citation_count?: number;
+  /** Pinned chats are listed first. */
+  pinned?: boolean;
+  /** Assistant answers that passed / failed verification, and the mean
+   * groundedness score across scored answers (null when none was stored). */
+  verified_count?: number;
+  unverified_count?: number;
+  avg_groundedness?: number | null;
+  corrected?: boolean;
+  /** Total self-correction trace steps across the run (0 means the
+   * grader agent accepted the first draft every turn). */
+  correction_steps?: number;
+  /** True if any turn was answered by querying a tabular upload directly
+   * (see agents/structured_query.py) instead of retrieved passages. */
+  used_structured_query?: boolean;
+  /** Count of cited evidence by modality, e.g. { pdf: 2, image: 1 }. */
+  modalities?: Partial<Record<"text" | "image" | "pdf" | "structured", number>>;
+}
+
+/** A single rendered chat bubble, whether it just streamed in live or was
+ * hydrated from a previously-saved conversation. */
+export interface Turn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations?: Citation[];
+  verified?: boolean;
+  score?: number;
+  claimCoverage?: number;
+  corrections?: number;
+  modelCalls?: ModelCall[];
+  attachment?: string;
+  /** Per-claim verification detail (claim text, whether it's supported,
+   * and which numbered citations back it) -- see agents/grader.py's
+   * grade_answer. Lets the UI show *which* sentence-level claims are
+   * verified instead of only the aggregate claimCoverage percentage. */
+  claims?: ClaimCheck[];
+  /** Present only when hydrated from history — a completed run's recorded
+   * self-correction steps, shown the same way the Runs page does. */
+  correctionTrace?: TraceStep[];
+  /** Which chat mode produced this turn (see ChatMode) -- undefined for
+   * turns hydrated from before this field existed. */
+  mode?: ChatMode;
+}
+
+export interface DocumentSummary {
+  id: string;
+  filename: string;
+  modality: "text" | "image" | "pdf" | "structured";
+  num_chunks: number;
+  size_bytes?: number;
+  created_at: string;
+  /** True for a CSV/tabular upload parsed into a real table instead of
+   * being chunked as prose -- see rag/structured_store.py. */
+  is_structured?: boolean;
+  row_count?: number | null;
+}
+
+export interface SystemStatus {
+  service: string;
+  environment: string;
+  models: { mode: string; local_fallback: boolean; providers: Record<string, { configured: boolean; model: string }> };
+  vector_store: { backend: string; collection: string };
+  self_correction: {
+    retrieval_retries: number;
+    generation_retries: number;
+    groundedness_threshold: number;
+    retrieval_strategy?: string;
+    multi_query_count?: number;
+    claim_verification?: boolean;
+  };
+}
+
+export interface WsStepEvent {
+  type: "step";
+  node: string;
+  detail: string;
+}
+
+export interface WsMetaEvent {
+  type: "meta";
+  conversation_id: string;
+}
+
+export interface WsTokenEvent {
+  type: "token";
+  text: string;
+  /** "draft" is the writer's first pass; "repair" is a self-correction
+   * rewrite triggered by the validator (see agents/writer.py's revise()).
+   * A "repair" event always starts a fresh replacement of the streamed
+   * text shown so far, never a continuation of the draft. */
+  phase: "draft" | "repair";
+}
+
+export interface WsFinalEvent {
+  type: "final";
+  conversation_id: string;
+  answer: string;
+  citations: Citation[];
+  verified: boolean;
+  groundedness_score: number;
+  relevant: boolean;
+  critic_reason: string;
+  claims: ClaimCheck[];
+  claim_coverage: number;
+  query_variants: string[];
+  model_calls: ModelCall[];
+  correction_count: number;
+  trace: TraceStep[];
+  route?: "structured_sql" | "predictive_model" | "text_rag" | "hybrid_rag" | "general";
+  structured_sql?: string | null;
+  /** Which chat mode this turn was answered under -- see ChatMode. Falls
+   * back to "knowledge_base" on the frontend when absent (older server). */
+  mode?: ChatMode;
+}
+
+export interface WsErrorEvent {
+  type: "error";
+  message: string;
+}
+
+export type WsEvent = WsStepEvent | WsFinalEvent | WsErrorEvent | WsMetaEvent | WsTokenEvent;

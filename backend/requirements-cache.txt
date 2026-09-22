@@ -1,0 +1,6 @@
+# Required only when RATE_LIMIT_BACKEND=redis (see app/config.py and
+# app/api/rate_limit.py). Without this installed, the app silently falls
+# back to the process-local in-memory limiter regardless of
+# RATE_LIMIT_BACKEND -- correct for a single-process/Termux install, but not
+# a real shared budget across multiple processes/replicas.
+redis>=5,<6

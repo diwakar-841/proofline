@@ -1,0 +1,130 @@
+# One-command local stack: Postgres + Qdrant + backend + frontend.
+#
+#   cp .env.example .env   # then set at least one LLM provider key
+#   docker compose up --build
+#
+# Frontend: http://localhost:5173
+# Backend:  http://localhost:8000  (docs at /docs, health at /health)
+#
+# ENVIRONMENT defaults to "development" here on purpose --
+# app/config.py's _guard_against_insecure_production_defaults refuses to
+# start with ENVIRONMENT=production unless API_AUTH_TOKEN, DATABASE_URL,
+# and ALLOWED_ORIGINS are all overridden from their local defaults. Set
+# those for real (and flip ENVIRONMENT=production) once this is deployed
+# somewhere reachable beyond your own machine -- see README.md's
+# Configuration section.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-proofline}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-proofline}
+      POSTGRES_DB: ${POSTGRES_DB:-proofline}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-proofline} -d ${POSTGRES_DB:-proofline}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      # The qdrant image doesn't ship curl/wget, so this is a bare TCP
+      # probe via bash's /dev/tcp instead. It only affects `docker compose
+      # ps`'s own health reporting -- backend's VECTOR_STORE_MODE fails
+      # open to the in-memory/local-file vector store if Qdrant isn't
+      # reachable yet (see README's Configuration section), so backend
+      # startup correctness never depends on this check passing.
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        # Not service_healthy -- see the qdrant healthcheck comment above.
+        # Postgres has no such fallback (there's no "memory mode" for
+        # conversation/document metadata), so that one *does* gate startup.
+        condition: service_started
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      API_AUTH_TOKEN: ${API_AUTH_TOKEN:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173}
+      # Points at the "postgres" and "qdrant" services by their Compose
+      # network DNS names -- not 127.0.0.1, which would resolve to the
+      # backend container itself, not its neighbors.
+      DATABASE_URL: postgresql+pg8000://${POSTGRES_USER:-proofline}:${POSTGRES_PASSWORD:-proofline}@postgres:5432/${POSTGRES_DB:-proofline}
+      QDRANT_URL: http://qdrant:6333
+      VECTOR_STORE_MODE: ${VECTOR_STORE_MODE:-qdrant}
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      PLANNER_PROVIDER: ${PLANNER_PROVIDER:-}
+      GENERATOR_PROVIDER: ${GENERATOR_PROVIDER:-}
+      CRITIC_PROVIDER: ${CRITIC_PROVIDER:-}
+      VALIDATOR_PROVIDER: ${VALIDATOR_PROVIDER:-}
+      RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-memory}
+      # Accounts / e-mail / proxy settings. These were not forwarded before, so
+      # ENVIRONMENT=production could never start under Compose (AUTH_JWT_SECRET
+      # is mandatory there and had no way in) and e-mail links pointed nowhere.
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
+      REQUIRE_USER_AUTH: ${REQUIRE_USER_AUTH:-false}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-no-reply@proofline.local}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8000:8000"
+    volumes:
+      # Named volume, not a bind mount -- Docker seeds it from the image's
+      # own /app/data (created + chowned to appuser in backend/Dockerfile)
+      # on first run, so structured.sqlite3 / the local vector index
+      # fallback persist across `docker compose down` without a manual
+      # chown step or root-owned-volume permission error.
+      - backend_data:/app/data
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Baked in at build time -- this is client-side JS running in the
+        # user's browser, so it must be an address the *browser* (outside
+        # the Compose network) can reach, e.g. http://localhost:8000, not
+        # the internal http://backend:8000 DNS name used above.
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+        # If API_AUTH_TOKEN is set on the backend the UI must send it, or every
+        # data request is a 401. NOTE: this value is compiled into public
+        # JavaScript, so it is NOT a secret against people who can load the
+        # site -- per-account login (REQUIRE_USER_AUTH=true) is the real gate.
+        VITE_API_TOKEN: ${API_AUTH_TOKEN:-}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        # Backend's Dockerfile already defines a HEALTHCHECK against
+        # /health; Compose picks that up automatically.
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  backend_data:
