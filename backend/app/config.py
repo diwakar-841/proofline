@@ -69,7 +69,13 @@ class Settings(BaseSettings):
     # --- Qdrant ---
     qdrant_url: str = "http://127.0.0.1:6333"
     qdrant_collection: str = "multimodal_rag"
-    qdrant_timeout_seconds: float = 5
+    # A batched upsert (see vector_store.add_chunks, _UPSERT_BATCH=128) waits
+    # for Qdrant to actually index the points (wait=True) before returning.
+    # 5s left no headroom for a hosted/free-tier Qdrant instance under any
+    # real latency or a large batch, so a slow-but-healthy write raised a
+    # plain timeout and the whole upload came back as "could not be
+    # indexed, please try again" even though nothing was actually wrong.
+    qdrant_timeout_seconds: float = 20
     qdrant_prefer_grpc: bool = False
     vector_store_mode: Literal["qdrant", "memory"] = "qdrant"
     local_index_path: str = "./data/vector-index.json"

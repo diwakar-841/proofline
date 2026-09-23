@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DocumentSummary } from "../types";
-import { API_URL, authHeaders, apiGet, notifyIfSessionExpired, readableDetail } from "../api";
+import { API_URL, apiGet, authHeaders, notifyIfSessionExpired, notifyIfSessionExpiredStatus, readableDetail, uploadFile } from "../api";
+
+// Kept in sync with the backend's settings.max_upload_bytes (see
+// backend/app/config.py) and the "up to 20 MB" copy in the dropzone below.
+// Rejecting an oversized file here, before it goes anywhere, saves the
+// user from watching a large upload crawl across a slow connection only to
+// be turned away by the server at the very end.
+const MAX_UPLOAD_BYTES = 20_000_000;
 
 function formatBytes(bytes?: number): string {
   if (!bytes) return "—";
@@ -87,6 +94,11 @@ function ModalityIcon({ modality }: { modality: DocumentSummary["modality"] }) {
 export default function KnowledgeBase() {
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
   const [busy, setBusy] = useState(false);
+  // 0-100 while a real upload-progress event is arriving; null before a
+  // request starts or once it's finished. Kept separate from `busy` so the
+  // status line can show a percentage instead of a bare "Indexing…" that
+  // gives no sign of life on a slow connection (see api.ts's uploadFile).
+  const [progress, setProgress] = useState<number | null>(null);
   const [message, setMessage] = useState("");
   // Tracked explicitly: the badge style used to be guessed from the words "fail" /
   // "could not" in the text, so server errors such as "unsupported file type" or
@@ -118,20 +130,29 @@ export default function KnowledgeBase() {
 
   async function upload(file?: File, imageCaption?: string) {
     if (!file) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setMessageIsError(true);
+      setMessage(`${file.name} is ${formatBytes(file.size)} — the limit is ${formatBytes(MAX_UPLOAD_BYTES)}.`);
+      setPendingImage(null);
+      setCaption("");
+      return;
+    }
     setBusy(true);
+    setProgress(0);
     setMessage("");
     setMessageIsError(false);
     try {
       const data = new FormData();
       data.append("file", file);
       if (imageCaption) data.append("caption", imageCaption);
-      const response = await fetch(`${API_URL}/api/documents/upload`, { method: "POST", headers: authHeaders(), body: data });
-      if (!response.ok) {
-        notifyIfSessionExpired(response);
-        const detail = await response.json().catch(() => null);
-        throw new Error(readableDetail(detail, response.status));
+      const { status, body } = await uploadFile("/api/documents/upload", data, (fraction) =>
+        setProgress(Math.round(fraction * 100))
+      );
+      if (status < 200 || status >= 300) {
+        notifyIfSessionExpiredStatus(status);
+        throw new Error(readableDetail(body, status));
       }
-      const result = await response.json();
+      const result = body as { deduplicated?: boolean; row_count?: number };
       setMessageIsError(false);
       setMessage(
         result.deduplicated
@@ -146,6 +167,7 @@ export default function KnowledgeBase() {
       setMessage(err instanceof Error ? err.message : "Upload failed.");
     } finally {
       setBusy(false);
+      setProgress(null);
       setPendingImage(null);
       setCaption("");
     }
@@ -252,7 +274,7 @@ export default function KnowledgeBase() {
           />
         </label>
         {pendingImage && (
-          <div className="badge" style={{ display: "flex", flexDirection: "column", gap: "0.5rem", alignItems: "stretch" }}>
+          <div className="upload-caption-panel">
             <span>Add an optional caption for <strong>{pendingImage.name}</strong> — this is what grading, reranking, and search actually read, since the pipeline can't see the pixels.</span>
             <input
               type="text"
@@ -262,7 +284,7 @@ export default function KnowledgeBase() {
               aria-label="Optional image caption"
               disabled={busy}
             />
-            <div style={{ display: "flex", gap: "0.5rem" }}>
+            <div className="caption-actions">
               <button className="primary" disabled={busy} onClick={() => void upload(pendingImage, caption)}>
                 {busy ? "Indexing…" : "Index image"}
               </button>
@@ -272,9 +294,16 @@ export default function KnowledgeBase() {
             </div>
           </div>
         )}
-        {busy && <p className="upload-status">Indexing…</p>}
-        {message && <p className={messageIsError ? "badge warn" : "badge"}>{message}</p>}
-        {loadError && <p className="badge warn">{loadError}</p>}
+        {busy && (
+          <div className="upload-progress">
+            <div className="upload-progress-track">
+              <span style={{ width: `${progress ?? 0}%` }} />
+            </div>
+            <p className="upload-status">{progress != null ? `Indexing… ${progress}%` : "Indexing…"}</p>
+          </div>
+        )}
+        {message && <p className={messageIsError ? "status-message warn" : "status-message"}>{message}</p>}
+        {loadError && <p className="status-message warn">{loadError}</p>}
 
         <div className="kb-search" data-active={searchActive || undefined}>
           <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">

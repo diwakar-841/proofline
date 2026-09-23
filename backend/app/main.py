@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 import logging
 import re
+import threading
 import time
 import uuid
 
@@ -18,6 +19,8 @@ from app.api.routes_auth import router as auth_router
 from app.api.websocket import router as ws_router
 from app.api.auth import require_api_key
 from app.agents.llm import model_status
+from app.rag.embeddings import embed_text
+from app.rag.reranker import rerank
 from app.rag.vector_store import get_vector_store
 from app.graph.pipeline import cache_stats
 from app.observability.metrics import observe_http_request, render_metrics
@@ -45,12 +48,42 @@ logger = logging.getLogger(__name__)
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
+def _prewarm_models() -> None:
+    """Load the CLIP embedding model and cross-encoder reranker once, in a
+    background thread, right after startup.
+
+    Both are lazy-loaded (see rag/model_loader.LazyModel), so whichever
+    request happened to arrive first after a deploy or restart used to pay
+    their full weights-load cost -- several seconds to tens of seconds for
+    CLIP, depending on disk/network -- synchronously, inside that request.
+    In practice that request was almost always a document upload, which is
+    exactly the action a user is watching a spinner for. Combined with a
+    host that spins down when idle (common on free-tier hosting) or a
+    reverse-proxy timeout sitting in front of the app, that cold load could
+    take long enough to look like the upload was hanging, or to be cut off
+    entirely before it finished -- "sometimes it just doesn't upload".
+    Doing the same load here, off the request path, means it has almost
+    always already finished by the time a real user's file reaches the
+    server. Run in a thread (not awaited by `lifespan`) so a slow model
+    download never delays the app's own readiness.
+    """
+    try:
+        embed_text("warmup")
+    except Exception:
+        logger.info("embedding model warmup skipped; hash-fallback embeddings will be used")
+    try:
+        rerank("warmup", [{"text": "warmup"}], top_k=1)
+    except Exception:
+        logger.info("reranker warmup skipped; lexical fallback reranking will be used")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
     # Force construction during startup so a production Qdrant misconfiguration
     # fails readiness immediately rather than on the first user query.
     get_vector_store()
+    threading.Thread(target=_prewarm_models, name="model-prewarm", daemon=True).start()
     yield
 
 

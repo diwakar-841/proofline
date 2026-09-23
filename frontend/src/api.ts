@@ -42,7 +42,13 @@ export function websocketUrl(): string {
 
 /** Tells the app the session is no longer valid (expired or revoked). */
 export function notifyIfSessionExpired(response: Response): void {
-  if (response.status === 401 && storedUserToken()) {
+  notifyIfSessionExpiredStatus(response.status);
+}
+
+/** Same check as notifyIfSessionExpired, for callers that only have a raw
+ * status code rather than a Response object (e.g. uploadFile's XHR below). */
+export function notifyIfSessionExpiredStatus(status: number): void {
+  if (status === 401 && storedUserToken()) {
     window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   }
 }
@@ -118,4 +124,46 @@ export async function apiPost<T>(path: string, body: unknown, extraHeaders?: Rec
     throw new Error(readableDetail(data, response.status));
   }
   return data as T;
+}
+
+/**
+ * Uploads a file with live progress and a hard timeout, via XMLHttpRequest
+ * instead of fetch.
+ *
+ * fetch() exposes no upload-progress event and (without extra AbortController
+ * plumbing) no timeout, so a stalled upload -- a flaky mobile connection, a
+ * host waking from a cold start -- looked identical to a fast one from the
+ * UI's side: the spinner just sat there with nothing changing, for as long as
+ * the browser felt like waiting, sometimes indefinitely. XHR's
+ * `upload.onprogress` gives a real percentage, and its `timeout` turns a
+ * stalled request into a clear, retryable error instead of a silent hang.
+ */
+export function uploadFile(
+  path: string,
+  data: FormData,
+  onProgress?: (fraction: number) => void,
+  timeoutMs = 120_000
+): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_URL}${path}`);
+    xhr.timeout = timeoutMs;
+    for (const [key, value] of Object.entries(authHeaders())) xhr.setRequestHeader(key, value);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        // Non-JSON body (e.g. an HTML error page from a proxy) -- leave body null
+        // and let readableDetail() fall back to a generic "Request failed" message.
+      }
+      resolve({ status: xhr.status, body });
+    };
+    xhr.onerror = () => reject(new Error("Network error — check your connection and try again."));
+    xhr.ontimeout = () => reject(new Error("Upload timed out. The server may be waking up from idle — please try again."));
+    xhr.send(data);
+  });
 }

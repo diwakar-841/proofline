@@ -295,7 +295,31 @@ td strong { display: block; font-weight: 600; color: var(--ink); }
 td small { display: block; margin-top: 4px; color: var(--muted-2); font: 10px "DM Mono", monospace; }
 .empty-table { text-align: center; color: var(--muted); padding: 44px 16px; }
 .muted { color: var(--muted); }
-.upload-status { font-size: 12px; color: var(--muted); margin: 0; }
+.upload-status { font-size: 12px; color: var(--muted); margin: 0; white-space: nowrap; }
+
+/* Live upload progress (see api.ts's uploadFile) -- a real percentage
+   instead of a static "Indexing…" that gave no sign of life on a slow
+   connection. Same visual language as .progress-track above. */
+.upload-progress { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
+.upload-progress-track { flex: 1; height: 4px; border-radius: 999px; background: #263239; overflow: hidden; }
+.upload-progress-track span { display: block; height: 100%; background: var(--lime); border-radius: inherit; transition: width .2s ease; }
+
+/* A proper box, not the pill-shaped .badge below -- .badge is sized and
+   shaped (border-radius: 999px, white-space: nowrap) for a short one-line
+   label like "3 sources" and breaks (stretches edge-to-edge, overlaps
+   whatever sits beneath it) the moment it's asked to hold a multi-line
+   prompt, a text input and two buttons, the way the image-caption panel
+   used to. */
+.upload-caption-panel { display: flex; flex-direction: column; gap: 10px; align-items: stretch; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: rgba(215,243,108,.04); margin-bottom: 16px; }
+.upload-caption-panel > span { font-size: 12px; line-height: 1.5; color: var(--muted); }
+.upload-caption-panel input[type="text"] { width: 100%; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.02); color: var(--ink); padding: 10px 12px; font-size: 13px; }
+.upload-caption-panel .caption-actions { display: flex; gap: 8px; }
+
+/* Upload result / error text -- also previously reused the pill-shaped
+   .badge, which clipped or overran long filenames and error strings
+   instead of wrapping them onto a second line. */
+.status-message { border-radius: 10px; padding: 9px 12px; background: var(--lime-soft); color: #cfe98d; font: 12px "DM Mono", monospace; line-height: 1.5; white-space: normal; overflow-wrap: break-word; margin: 12px 0 0; }
+.status-message.warn { background: rgba(255,159,115,.1); color: var(--orange); }
 
 .dropzone { border: 1px dashed #4d5e68; border-radius: 14px; padding: 31px 20px; text-align: center; color: var(--muted); margin-bottom: 20px; display: grid; gap: 7px; transition: .2s ease; }
 .dropzone:hover { border-color: var(--lime); background: rgba(215,243,108,.03); }
