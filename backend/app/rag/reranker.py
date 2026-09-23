@@ -2,18 +2,24 @@
 import re
 
 try:
-    from sentence_transformers import CrossEncoder
+    # ONNX cross-encoder via onnxruntime -- same rationale as embeddings.py's
+    # switch to fastembed: no torch, a fraction of the memory of
+    # sentence-transformers' CrossEncoder.
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
 except ImportError:
-    CrossEncoder = None
+    TextCrossEncoder = None
 
 from app.config import settings
 from app.rag.model_loader import LazyModel
 
-_reranker = LazyModel("reranker model", lambda: CrossEncoder(settings.reranker_model_name))
+_reranker = LazyModel(
+    "reranker model",
+    lambda: TextCrossEncoder(model_name=settings.reranker_model_name, threads=settings.onnx_threads),
+)
 
 
 def _model():
-    if CrossEncoder is None:
+    if TextCrossEncoder is None:
         raise RuntimeError("ML reranking extras are not installed")
     return _reranker.get()
 
@@ -29,7 +35,7 @@ def rerank(query: str, candidates: list[dict], top_k: int) -> list[dict]:
     if not scoreable:
         return candidates[:top_k]
     try:
-        scores = _model().predict([(query, c["text"]) for _, c in scoreable])
+        scores = list(_model().rerank(query, [c["text"] for _, c in scoreable]))
         for (i, _), score in zip(scoreable, scores):
             candidates[i]["rerank_score"] = float(score)
     except Exception:

@@ -16,23 +16,41 @@ except ImportError:
     Image = None
 
 try:
-    from sentence_transformers import SentenceTransformer
+    # fastembed runs these as quantized ONNX graphs via onnxruntime instead of
+    # torch, which is the difference between a ~1GB+ RSS model load (the old
+    # sentence-transformers/torch CLIP path -- see config.py) and one that
+    # fits comfortably in a memory-constrained container.
+    from fastembed import ImageEmbedding, TextEmbedding
 except ImportError:
-    SentenceTransformer = None
+    TextEmbedding = None
+    ImageEmbedding = None
 
 from app.config import settings
 from app.rag.model_loader import LazyModel
 
 logger = logging.getLogger(__name__)
 
-_embedder = LazyModel("embedding model", lambda: SentenceTransformer(settings.clip_model_name))
+_text_embedder = LazyModel(
+    "embedding model (text)",
+    lambda: TextEmbedding(model_name=settings.clip_text_model_name, threads=settings.onnx_threads),
+)
+_image_embedder = LazyModel(
+    "embedding model (image)",
+    lambda: ImageEmbedding(model_name=settings.clip_image_model_name, threads=settings.onnx_threads),
+)
 _last_fallback_log = 0.0
 
 
-def _model() -> Any:
-    if SentenceTransformer is None:
+def _text_model() -> Any:
+    if TextEmbedding is None:
         raise RuntimeError("ML embedding extras are not installed")
-    return _embedder.get()
+    return _text_embedder.get()
+
+
+def _image_model() -> Any:
+    if ImageEmbedding is None:
+        raise RuntimeError("ML embedding extras are not installed")
+    return _image_embedder.get()
 
 
 def _note_fallback(exc: Exception) -> None:
@@ -48,7 +66,7 @@ def _note_fallback(exc: Exception) -> None:
     if now - _last_fallback_log < 60:
         return
     _last_fallback_log = now
-    level = logging.INFO if SentenceTransformer is None else logging.WARNING
+    level = logging.INFO if TextEmbedding is None else logging.WARNING
     logger.log(level, "embeddings: using the hash fallback (%s: %s)", type(exc).__name__, exc)
 
 
@@ -62,12 +80,21 @@ def _fallback(text: str) -> list[float]:
     return [value / norm for value in values]
 
 
+def _normalize(vec: "np.ndarray") -> "np.ndarray":
+    # fastembed's ONNX CLIP heads don't L2-normalize their output the way
+    # sentence-transformers' encode(..., normalize_embeddings=True) used to,
+    # and the rest of the retrieval stack (cosine similarity in
+    # vector_store.py) assumes unit vectors.
+    norm = float(np.linalg.norm(vec)) or 1.0
+    return vec / norm
+
+
 def embed_text(text: str) -> list[float]:
     try:
         if np is None:
             raise RuntimeError("NumPy is not installed")
-        vec = _model().encode(text or " ", convert_to_numpy=True, normalize_embeddings=True)
-        return vec.astype(np.float32).tolist()
+        vec = next(iter(_text_model().embed([text or " "])))
+        return _normalize(vec).astype(np.float32).tolist()
     except Exception as exc:
         _note_fallback(exc)
         return _fallback(text)
@@ -77,8 +104,8 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     try:
         if np is None:
             raise RuntimeError("NumPy is not installed")
-        vecs = _model().encode(texts, convert_to_numpy=True, normalize_embeddings=True, batch_size=32)
-        return vecs.astype(np.float32).tolist()
+        vecs = list(_text_model().embed(texts, batch_size=32))
+        return [_normalize(vec).astype(np.float32).tolist() for vec in vecs]
     except Exception as exc:
         _note_fallback(exc)
         return [_fallback(text) for text in texts]
@@ -89,12 +116,12 @@ def embed_image(image_bytes: bytes, fallback_text: str | None = None) -> list[fl
         if Image is None or np is None:
             raise RuntimeError("ML image extras are not installed")
         image = Image.open(BytesIO(image_bytes)).convert("RGB")
-        vec = _model().encode(image, convert_to_numpy=True, normalize_embeddings=True)
-        return vec.astype(np.float32).tolist()
+        vec = next(iter(_image_model().embed([image])))
+        return _normalize(vec).astype(np.float32).tolist()
     except Exception as exc:
         _note_fallback(exc)
         # Without CLIP (the common case on a lightweight/mobile install --
-        # see clip_model_name's docstring), there is no real visual
+        # see the embeddings/reranking comment in config.py), there is no real visual
         # embedding available. Previously this fell back to a hash of
         # "image <byte count> bytes", a string that shares no vocabulary
         # with real user queries and therefore never had any meaningful

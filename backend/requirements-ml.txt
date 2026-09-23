@@ -1,4 +1,9 @@
 numpy>=1.26,<3
 pillow>=10,<12
-sentence-transformers>=3,<4
-torch>=2.4,<3
+# ONNX (onnxruntime) builds of CLIP ViT-B/32 (text+image) and a MiniLM
+# cross-encoder, run through fastembed instead of sentence-transformers+torch.
+# Same embedding/reranking quality, without pulling in a ~1GB+ torch install
+# that was OOM-killing this service on memory-constrained hosts (e.g.
+# Railway's default plan) during the startup model-prewarm in main.py -- see
+# app/config.py's "Embeddings / reranking" comment for the full story.
+fastembed>=0.4,<1

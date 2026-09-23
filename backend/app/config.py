@@ -81,12 +81,27 @@ class Settings(BaseSettings):
     local_index_path: str = "./data/vector-index.json"
 
     # --- Embeddings / reranking ---
-    # clip-ViT-B-32 embeds *both* text and images into the same
-    # 512-dim vector space, which is what makes this a genuinely
-    # multi-modal retriever rather than two separate indexes.
-    clip_model_name: str = "clip-ViT-B-32"
-    reranker_model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    # These are ONNX exports of the same CLIP ViT-B/32 checkpoint (served via
+    # fastembed/onnxruntime, no torch), so text and image vectors still land
+    # in the same 512-dim joint space -- that's what makes retrieval
+    # genuinely multi-modal rather than two separate indexes. Swapped from
+    # sentence-transformers' torch-backed clip-ViT-B-32 because loading torch
+    # + the raw CLIP weights peaks at well over 1GB RSS, which a Railway
+    # instance under ~1GB OOM-kills mid-startup (see the prewarm thread in
+    # main.py) -- the container never got a chance to report an error, it
+    # was just `Killed` by the kernel and restarted into the same crash loop.
+    # The ONNX/onnxruntime versions do the same job in well under 300MB.
+    clip_text_model_name: str = "Qdrant/clip-ViT-B-32-text"
+    clip_image_model_name: str = "Qdrant/clip-ViT-B-32-vision"
+    reranker_model_name: str = "Xenova/ms-marco-MiniLM-L-6-v2"
     embedding_dim: int = 512
+    # Caps onnxruntime's internal thread pool per model. Left unbounded, it
+    # sizes itself off the host's core count, which on a shared/burstable
+    # vCPU host (again, Railway-shaped) inflates both memory and contention
+    # under concurrent requests -- exactly the "crashes under load" symptom,
+    # separate from (but adjacent to) the startup OOM this file's other
+    # comment describes.
+    onnx_threads: int = 2
 
     # --- Self-correction loop tuning ---
     max_retrieval_retries: int = 2
