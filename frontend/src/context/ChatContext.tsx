@@ -168,6 +168,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           // and TrustBadge, which only render once score is defined.
           score: message.groundedness_score ?? undefined,
           verified: message.verified ?? undefined,
+          // Without this, every hydrated turn's mode came back `undefined`
+          // (Turn.mode has no default), so ChatWindow's mode badge --
+          // correct for a turn that just streamed in live -- silently
+          // vanished the moment that same turn was reloaded from history
+          // or the page was refreshed. See types.ts's Message.mode.
+          mode: message.mode ?? undefined,
         })));
         setActiveConversationId(id);
         writeStoredConversationId(id);
@@ -327,6 +333,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             modelCalls: data.model_calls,
             claims: data.claims,
             mode: data.mode,
+            // Same steps carried in the "final" payload's `trace` field,
+            // which a hydrated turn gets from the stored
+            // `correction_trace` column (see hydrateConversation above).
+            // This was left unset here, so a turn that just streamed in
+            // rendered with no "Correction trace" panel at all -- it only
+            // showed up once the conversation was reloaded from history,
+            // which read the same steps back off the row instead.
+            correctionTrace: data.trace,
           }]);
           setTrace(data.trace);
           setStreaming(null);

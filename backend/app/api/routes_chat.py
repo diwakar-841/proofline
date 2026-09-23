@@ -280,6 +280,12 @@ def get_messages(
             # badge vanished from every reloaded conversation.
             "groundedness_score": m.groundedness_score,
             "verified": m.verified,
+            # Persisted per turn (migration 0008) -- rows recorded before that
+            # column existed fall back to "knowledge_base" (the only mode
+            # that existed then) instead of leaving the frontend's mode
+            # badge with nothing to key off of. See ChatContext.tsx's
+            # hydrateConversation and ChatWindow.tsx's MODE_LABELS.
+            "mode": m.mode or "knowledge_base",
             "created_at": to_utc_iso(m.created_at),
         }
         for m in msgs

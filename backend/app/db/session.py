@@ -96,6 +96,13 @@ def init_db() -> None:
             connection.execute(text("ALTER TABLE messages ADD COLUMN groundedness_score DOUBLE PRECISION"))
         if "verified" not in message_columns:
             connection.execute(text("ALTER TABLE messages ADD COLUMN verified BOOLEAN"))
+        # Which chat mode answered the turn -- like `claims` and
+        # `groundedness_score` above, computed every turn but never
+        # persisted, so the mode badge disappeared on every reload. See
+        # app/db/models.py's Message.mode and
+        # app/agents/orchestrator.py's record_assistant_message.
+        if "mode" not in message_columns:
+            connection.execute(text("ALTER TABLE messages ADD COLUMN mode VARCHAR"))
         # Same index as migrations/versions/0006_message_conversation_index.py --
         # `create_all` never adds an index to a table that already exists.
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_messages_conversation_id ON messages (conversation_id)"))

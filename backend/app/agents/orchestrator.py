@@ -173,7 +173,9 @@ class OrchestratorAgent:
             for i, d in enumerate(used_docs)
         ]
 
-    def record_assistant_message(self, conversation_id: str, final_state: dict, db: Session) -> list[dict]:
+    def record_assistant_message(
+        self, conversation_id: str, final_state: dict, db: Session, mode: str = "knowledge_base"
+    ) -> list[dict]:
         citations = self.citations_from_state(final_state)
         # Same pass/fail expression the REST and websocket handlers send
         # live in the "final" payload (see handle_query below and
@@ -194,6 +196,7 @@ class OrchestratorAgent:
             claims=final_state.get("claims", []),
             groundedness_score=final_state["groundedness_score"],
             verified=verified,
+            mode=mode,
         )
         db.add(message)
         db.commit()
@@ -252,7 +255,7 @@ class OrchestratorAgent:
                     else run_hybrid(query, valid_document_ids=valid_document_ids)
                 )
 
-        citations = self.record_assistant_message(conversation_id, final_state, db)
+        citations = self.record_assistant_message(conversation_id, final_state, db, mode=mode)
 
         return {
             "conversation_id": conversation_id,

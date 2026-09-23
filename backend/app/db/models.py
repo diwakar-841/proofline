@@ -141,6 +141,17 @@ class Message(Base):
     # of a fabricated 0%/unverified one.
     groundedness_score = Column(Float, nullable=True)
     verified = Column(Boolean, nullable=True)
+    # Which chat mode answered this turn ("knowledge_base" / "general" /
+    # "hybrid" -- see agents/orchestrator.py's CHAT_MODES). Like `claims`
+    # and `groundedness_score` above, this was always computed and sent
+    # live over the websocket/REST "final" payload, but never written to
+    # the row -- so the mode badge in ChatWindow.tsx rendered correctly
+    # for a turn that just streamed in, then silently vanished the moment
+    # that same turn was reloaded from history (its `mode` came back
+    # undefined). Nullable so rows recorded before this column existed
+    # just fall back to "knowledge_base" (see routes_chat.py's
+    # get_messages) instead of erroring.
+    mode = Column(String, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
     conversation = relationship("Conversation", back_populates="messages")

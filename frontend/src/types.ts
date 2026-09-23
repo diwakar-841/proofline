@@ -54,6 +54,11 @@ export interface Message {
    * recorded before it was stored). */
   groundedness_score?: number | null;
   verified?: boolean | null;
+  /** Which chat mode produced this turn (see ChatMode) -- persisted
+   * alongside the message (migration 0008); "knowledge_base" for rows
+   * recorded before that column existed (see GET
+   * /api/chat/conversations/{id}/messages). */
+  mode?: ChatMode;
   created_at: string;
 }
 

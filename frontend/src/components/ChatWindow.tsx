@@ -140,7 +140,14 @@ export default function ChatWindow() {
               <div className="message-body">
                 <div className="message-label-row">
                   <div className="message-label">{turn.role === "user" ? "You" : "Proofline"}</div>
-                  {turn.role === "assistant" && turn.mode && turn.mode !== "knowledge_base" && (
+                  {/* Was previously hidden for "knowledge_base" specifically
+                      (the default mode), so a turn answered in Knowledge
+                      Base mode showed no mode tag at all next to its trust
+                      badge, while General/Hybrid turns did -- inconsistent
+                      since all three are equally valid answers to "what
+                      mode answered this". Now every assistant turn with a
+                      recorded mode shows its tag here. */}
+                  {turn.role === "assistant" && turn.mode && (
                     <span className="badge mode-tag">{MODE_LABELS[turn.mode]}</span>
                   )}
                   {turn.role === "assistant" && turn.score !== undefined && (
@@ -188,23 +195,36 @@ export default function ChatWindow() {
               </div>
             </div>
           ))}
+          {/* Rendered as the last item of the same scrollable list the real
+              turns live in (not a sibling below `.turns`) so the in-progress
+              answer appears exactly where the finished turn will land a
+              moment later -- previously this lived outside `.turns`, in the
+              gap between the scroll container and the composer, which is
+              why the preview text used to show up in its own detached area
+              and then visibly jump into place once the real turn replaced
+              it. Same message-label-row shell as a finished turn, minus the
+              trust badge and citation-badge substitution, since neither the
+              groundedness score nor citation-matched text exists until the
+              full answer is graded. */}
+          {busy && streaming?.text && (
+            <div className="message ai streaming-turn">
+              <div className="message-avatar">P</div>
+              <div className="message-body">
+                <div className="message-label-row">
+                  <div className="message-label">
+                    Proofline{streaming.phase === "repair" ? " · revising answer" : ""}
+                  </div>
+                </div>
+                <div className="message-bubble">
+                  {streaming.text}
+                  <span className="streaming-cursor" aria-hidden="true" />
+                </div>
+              </div>
+            </div>
+          )}
           {error && <div className="badge warn" role="alert">{error}</div>}
         </div>
       </div>
-      {busy && streaming?.text && (
-        <div className="message ai streaming-turn">
-          <div className="message-avatar">P</div>
-          <div className="message-body">
-            <div className="message-label">
-              Proofline{streaming.phase === "repair" ? " · revising answer" : ""}
-            </div>
-            <div className="message-bubble">
-              {streaming.text}
-              <span className="streaming-cursor" aria-hidden="true" />
-            </div>
-          </div>
-        </div>
-      )}
       {busy && <AgentActivityPanel steps={trace} />}
       <div className="composer">
         <div className="composer-stack">

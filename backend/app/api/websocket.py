@@ -314,7 +314,7 @@ async def chat_ws(websocket: WebSocket):
                         if final_state is None:
                             await websocket.send_json({"type": "error", "message": "general mode produced no result"})
                             continue
-                        citations = orchestrator.record_assistant_message(conversation_id, final_state, db)
+                        citations = orchestrator.record_assistant_message(conversation_id, final_state, db, mode=mode)
                         await websocket.send_json({
                             "type": "final",
                             "conversation_id": conversation_id,
@@ -422,7 +422,7 @@ async def chat_ws(websocket: WebSocket):
                             final_state["cache_hit"] = False
                             store_cached_answer(query, valid_document_ids, final_state)
 
-                    citations = orchestrator.record_assistant_message(conversation_id, final_state, db)
+                    citations = orchestrator.record_assistant_message(conversation_id, final_state, db, mode=mode)
 
                     await websocket.send_json({
                         "type": "final",
