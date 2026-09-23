@@ -1,10 +1,16 @@
 """Outbound transactional email (verification codes/links, password reset).
 
-Uses stdlib smtplib/email -- no extra dependency to build on Termux. When
-SMTP_HOST isn't configured (the local/dev default), the message is written
-to the application log instead of actually being sent, so the register ->
-verify -> set-password and forgot-password -> reset flows can be exercised
-end-to-end without standing up a mail server.
+Tries, in order:
+  1. Resend (HTTPS API) -- works on hosts that block outbound SMTP entirely
+     (e.g. Railway's Free/Hobby tiers block ports 25/465/587 outright, so
+     smtplib fails there with "Network is unreachable" regardless of
+     credentials). Set RESEND_API_KEY to use this path.
+  2. stdlib smtplib/email -- no extra dependency, good for Termux/local mail
+     relays that do allow SMTP egress. Set SMTP_HOST to use this path.
+  3. If neither is configured (the local/dev default), the message is
+     written to the application log instead of actually being sent, so the
+     register -> verify -> set-password and forgot-password -> reset flows
+     can be exercised end-to-end without standing up either.
 """
 from __future__ import annotations
 
@@ -13,20 +19,47 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
+import httpx
+
 from app.config import settings
 
 logger = logging.getLogger("app.email")
 
+RESEND_API_URL = "https://api.resend.com/emails"
+
 
 class EmailDeliveryError(Exception):
-    """Raised when SMTP is configured but the message could not be sent."""
+    """Raised when a provider is configured but the message could not be sent."""
 
 
 def send_email(to_email: str, subject: str, body_text: str) -> None:
-    if not settings.smtp_host.strip():
-        logger.info("dev-mode email (SMTP_HOST not set) to=%s subject=%r\n%s", to_email, subject, body_text)
+    if settings.resend_api_key.strip():
+        _send_via_resend(to_email, subject, body_text)
         return
+    if settings.smtp_host.strip():
+        _send_via_smtp(to_email, subject, body_text)
+        return
+    logger.info("dev-mode email (no email provider configured) to=%s subject=%r\n%s", to_email, subject, body_text)
 
+
+def _send_via_resend(to_email: str, subject: str, body_text: str) -> None:
+    payload = {
+        "from": settings.smtp_from_email,
+        "to": [to_email],
+        "subject": subject,
+        "text": body_text,
+    }
+    headers = {"Authorization": f"Bearer {settings.resend_api_key}"}
+    try:
+        response = httpx.post(RESEND_API_URL, json=payload, headers=headers, timeout=10)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        detail = exc.response.text if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+        logger.warning("resend email delivery failed to=%s subject=%r: %s", to_email, subject, detail)
+        raise EmailDeliveryError(detail) from exc
+
+
+def _send_via_smtp(to_email: str, subject: str, body_text: str) -> None:
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = settings.smtp_from_email
@@ -47,7 +80,7 @@ def send_email(to_email: str, subject: str, body_text: str) -> None:
                     server.login(settings.smtp_username, settings.smtp_password)
                 server.send_message(message)
     except (smtplib.SMTPException, OSError) as exc:
-        logger.warning("email delivery failed to=%s subject=%r: %s", to_email, subject, exc)
+        logger.warning("smtp email delivery failed to=%s subject=%r: %s", to_email, subject, exc)
         raise EmailDeliveryError(str(exc)) from exc
 
 

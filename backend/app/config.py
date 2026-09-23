@@ -186,14 +186,6 @@ class Settings(BaseSettings):
     # PostgreSQL only. Must be set via .env (or the environment) — no local
     # file-based fallback.
     database_url: str = "postgresql+pg8000://postgres:postgres@127.0.0.1:5432/proofline"
-    # Bounds how long the container's entrypoint (see Dockerfile, which runs
-    # `python -m app.db.wait_for_db` before `alembic upgrade head`) waits for
-    # Postgres to accept connections before giving up. Covers the ordinary
-    # "the db container is still starting" race in orchestrated startups
-    # (Compose/Kubernetes) without looping forever against a genuinely
-    # unreachable/misconfigured DATABASE_URL -- see app/db/wait_for_db.py.
-    db_wait_timeout_seconds: float = 30
-    db_wait_interval_seconds: float = 2
 
     # --- User accounts (register / login / password reset) ---
     # Signs session tokens and the short-lived "set password" token issued
@@ -223,10 +215,14 @@ class Settings(BaseSettings):
     frontend_base_url: str = "http://localhost:5173"
 
     # --- Outbound email (verification / password reset) ---
-    # Uses stdlib smtplib -- no extra dependency to build on Termux. When
-    # smtp_host is empty (the local/dev default), emails are written to the
-    # application log instead of actually being sent, so registration and
-    # password reset can be exercised end-to-end without an SMTP server.
+    # Two delivery paths, checked in this order by app/core/email.py:
+    #   1. Resend (HTTP API, api.resend.com) -- works on hosts that block
+    #      outbound SMTP entirely (e.g. Railway's Free/Hobby tiers).
+    #   2. stdlib smtplib -- no extra dependency, good for Termux/local mail.
+    # If neither is configured, emails are written to the application log
+    # instead of actually being sent, so registration and password reset
+    # can still be exercised end-to-end without either provider.
+    resend_api_key: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
@@ -275,14 +271,7 @@ class Settings(BaseSettings):
             raise ValueError("must be greater than zero")
         return value
 
-    @field_validator(
-        "cache_ttl_seconds",
-        "llm_timeout_seconds",
-        "qdrant_timeout_seconds",
-        "sql_timeout_seconds",
-        "db_wait_timeout_seconds",
-        "db_wait_interval_seconds",
-    )
+    @field_validator("cache_ttl_seconds", "llm_timeout_seconds", "qdrant_timeout_seconds", "sql_timeout_seconds")
     @classmethod
     def positive_floats(cls, value: float) -> float:
         if value <= 0:
@@ -325,11 +314,12 @@ class Settings(BaseSettings):
                 "ALLOWED_ORIGINS contains '*'. Credentialed CORS with a wildcard origin "
                 "is unsafe -- list the exact frontend origin(s)."
             )
-        if not self.smtp_host.strip():
+        if not self.resend_api_key.strip() and not self.smtp_host.strip():
             problems.append(
-                "SMTP_HOST is not set. Without it, verification codes and password-reset "
-                "links are only written to the application log, so anyone who can read "
-                "the logs could take over accounts. Configure real outbound e-mail."
+                "Neither RESEND_API_KEY nor SMTP_HOST is set. Without one of them, "
+                "verification codes and password-reset links are only written to the "
+                "application log, so anyone who can read the logs could take over "
+                "accounts. Configure real outbound e-mail."
             )
         if self.allowed_origins.strip() == "http://localhost:5173":
             problems.append(
