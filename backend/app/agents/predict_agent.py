@@ -39,6 +39,7 @@ from app.agents.llm import LLMUnavailable, call_json, last_model_call
 from app.agents.writer import GENERATOR_UNAVAILABLE_MESSAGE as WRITER_UNAVAILABLE_MESSAGE
 from app.agents.writer import WriterAgent
 from app.config import settings
+from app.memory import prompt_with_memory
 from app.rag.model_store import (
     ModelTrainingError,
     PredictionExplanation,
@@ -264,7 +265,9 @@ class PredictAgent:
             cleaned[column] = value
         return cleaned
 
-    def applicable(self, query: str, structured_docs: list[dict]) -> tuple[bool, list[dict]]:
+    def applicable(
+        self, query: str, structured_docs: list[dict], memory_context: str = ""
+    ) -> tuple[bool, list[dict]]:
         """Cheap routing check. Returns (should_predict, model_calls)."""
         if not structured_docs:
             return False, []
@@ -286,7 +289,8 @@ class PredictAgent:
         try:
             result = call_json(
                 ROUTER_SYSTEM,
-                f"Available tables:\n{schema_context}\n\nQuestion: {query}",
+                f"Available tables:\n{schema_context}\n\nQuestion: "
+                f"{prompt_with_memory(query, memory_context)}",
                 max_tokens=300,
                 role="planner",
             )
@@ -304,7 +308,9 @@ class PredictAgent:
                 return doc, schema
         return None, None
 
-    def run(self, query: str, structured_docs: list[dict]) -> dict:
+    def run(
+        self, query: str, structured_docs: list[dict], memory_context: str = ""
+    ) -> dict:
         """Returns a GraphState-shaped dict (see graph/pipeline.py) so the
         orchestrator can hand this path's output to the same response
         shaping and persistence code as the SQL and text-RAG paths."""
@@ -326,7 +332,8 @@ class PredictAgent:
             try:
                 parsed = call_json(
                     PARSE_SYSTEM,
-                    f"Available tables:\n{schema_context}\n\nQuestion: {query}",
+                    f"Available tables:\n{schema_context}\n\nQuestion: "
+                    f"{prompt_with_memory(query, memory_context)}",
                     max_tokens=600,
                     role="planner",
                 )
@@ -397,7 +404,7 @@ class PredictAgent:
 
         # 3) Explain it. The LLM writes/grades the narrative when it can; the
         #    numbers themselves never depend on it.
-        answer, gen_calls = self.writer.generate(query, passages)
+        answer, gen_calls = self.writer.generate(query, passages, memory_context)
         model_calls += gen_calls
         template_used = False
         grade: dict
@@ -413,15 +420,21 @@ class PredictAgent:
             )
             correction_count = 0
         else:
-            grade, grade_calls = self.grader.grade_answer(query, passages, answer)
+            grade, grade_calls = self.grader.grade_answer(
+                prompt_with_memory(query, memory_context), passages, answer
+            )
             model_calls += grade_calls
             trace.append({"node": "predict_generate", "detail": f"draft grounded={grade['grounded']} score={grade['score']:.2f}"})
 
             correction_count = 0
             if not grade["grounded"] and correction_count < settings.max_generation_retries:
-                answer, rev_calls = self.writer.revise(query, passages, answer, grade["reason"])
+                answer, rev_calls = self.writer.revise(
+                    query, passages, answer, grade["reason"], memory_context
+                )
                 model_calls += rev_calls
-                grade, more_grade_calls = self.grader.grade_answer(query, passages, answer)
+                grade, more_grade_calls = self.grader.grade_answer(
+                    prompt_with_memory(query, memory_context), passages, answer
+                )
                 model_calls += more_grade_calls
                 correction_count += 1
                 trace.append({"node": "predict_repair", "detail": f"repaired draft grounded={grade['grounded']} score={grade['score']:.2f}"})

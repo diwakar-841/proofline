@@ -19,13 +19,27 @@ export default function TrustBadge({
   verified,
   score,
   claimCoverage,
+  compact = false,
 }: {
   verified: boolean;
   score: number;
   claimCoverage?: number;
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const scorePct = Math.round(score * 100);
+
+  if (compact) {
+    return (
+      <span
+        className={verified ? "badge trust-badge compact" : "badge warn trust-badge compact"}
+        aria-label={verified ? "Grounded" : "Low confidence"}
+      >
+        <span className="trust-dot" aria-hidden="true" />
+        {verified ? "Grounded" : "Low confidence"}
+      </span>
+    );
+  }
 
   return (
     <span className="trust-badge-wrap">

@@ -12,7 +12,7 @@ generation at all. Both entry points into the graph -- the REST endpoint's
 these two functions so a query answered over one channel can be served from
 cache on the other.
 """
-from typing import TypedDict
+from typing import Callable, TypedDict
 from threading import Lock
 import hashlib
 
@@ -23,6 +23,7 @@ from app.agents.grader import GraderAgent
 from app.agents.retriever import RetrieverAgent
 from app.agents.writer import WriterAgent
 from app.cache.semantic_cache import SemanticCache
+from app.memory import contextualize_query
 from app.observability.metrics import observe_cache_lookup
 
 
@@ -46,6 +47,7 @@ class GraphState(TypedDict):
     correction_count: int
     trace: list[dict]
     cache_hit: bool
+    memory_context: str
 
 
 retriever = RetrieverAgent()
@@ -182,7 +184,9 @@ def generate_node(state: GraphState) -> GraphState:
     # own "relevant" filter over state["docs"], which could disagree with
     # what the writer actually saw (e.g. after a later retry replaces docs).
     state["cited_docs"] = relevant_docs
-    answer, model_calls = writer.generate(state["original_query"], relevant_docs)
+    answer, model_calls = writer.generate(
+        state["original_query"], relevant_docs, state.get("memory_context", "")
+    )
     state["answer"] = answer
     state["generation_retries"] += 1
     state["model_calls"] = (state["model_calls"] + model_calls)[-settings.max_trace_items:]
@@ -204,6 +208,7 @@ def repair_answer_node(state: GraphState) -> GraphState:
         relevant_docs,
         state["answer"],
         state["critic_reason"],
+        state.get("memory_context", ""),
     )
     state["answer"] = answer
     state["generation_retries"] += 1
@@ -293,7 +298,11 @@ _compiled = None
 _compiled_lock = Lock()
 
 
-def run_pipeline(query: str, valid_document_ids: "set[str] | None" = None) -> GraphState:
+def run_pipeline(
+    query: str,
+    valid_document_ids: "set[str] | None" = None,
+    memory_context: str = "",
+) -> GraphState:
     global _compiled
     if _compiled is None:
         # Guards the one-time lazy build only, not every invocation -- see
@@ -302,7 +311,9 @@ def run_pipeline(query: str, valid_document_ids: "set[str] | None" = None) -> Gr
             if _compiled is None:
                 _compiled = build_graph()
 
-    cached = lookup_cached_answer(query, valid_document_ids)
+    # A cached answer is safe only when no earlier turns can change the
+    # meaning of the current question. Follow-ups deliberately bypass it.
+    cached = None if memory_context else lookup_cached_answer(query, valid_document_ids)
     if cached is not None:
         state = dict(cached)
         state["trace"] = state["trace"] + [{"node": "cache", "detail": "served from semantic answer cache"}]
@@ -310,7 +321,7 @@ def run_pipeline(query: str, valid_document_ids: "set[str] | None" = None) -> Gr
         return state
 
     initial_state: GraphState = {
-        "query": query,
+        "query": contextualize_query(query, memory_context),
         "original_query": query,
         "docs": [],
         "cited_docs": [],
@@ -329,6 +340,7 @@ def run_pipeline(query: str, valid_document_ids: "set[str] | None" = None) -> Gr
         "correction_count": 0,
         "trace": [],
         "cache_hit": False,
+        "memory_context": memory_context,
     }
     # This used to run under a single process-wide lock, serializing every
     # RAG query behind whichever one happened to be running -- regardless of
@@ -348,11 +360,17 @@ def run_pipeline(query: str, valid_document_ids: "set[str] | None" = None) -> Gr
     # behind each other.
     final_state = _compiled.invoke(initial_state)
     final_state["cache_hit"] = False
-    store_cached_answer(query, valid_document_ids, final_state)
+    if not memory_context:
+        store_cached_answer(query, valid_document_ids, final_state)
     return final_state
 
 
-def run_hybrid(query: str, valid_document_ids: "set[str] | None" = None) -> GraphState:
+def run_hybrid(
+    query: str,
+    valid_document_ids: "set[str] | None" = None,
+    on_step: "Callable[[dict], None] | None" = None,
+    memory_context: str = "",
+) -> GraphState:
     """Chat mode "hybrid": retrieve and grade knowledge-base evidence the
     same way `run_pipeline` (mode "knowledge_base") does, but hand the
     graded docs to WriterAgent.generate_hybrid instead of WriterAgent.generate
@@ -373,9 +391,25 @@ def run_hybrid(query: str, valid_document_ids: "set[str] | None" = None) -> Grap
     the same semantic cache as verified knowledge_base answers would also
     risk serving a hybrid (general-knowledge-blended) answer to a strict
     knowledge_base-mode query later, which must never happen.
+
+    `on_step`, when given, is called with the newest `trace` entry as soon
+    as each stage finishes (retrieve, grade_documents, an optional
+    transform_query/retrieve/grade_documents retry loop, generate_hybrid,
+    grade_answer). See api/websocket.py's `_run_hybrid_streaming`, which
+    forwards each one to the client immediately instead of collecting the
+    whole `trace` and sending it only after this function returns.
+    Previously this function had no way to report progress mid-run, so
+    hybrid mode -- which runs the exact same multi-step, multi-LLM-call
+    retrieval/grading work knowledge_base mode does -- produced zero
+    visible activity until it finished completely: the frontend's activity
+    panel sat on its empty-trace "starting the evidence pipeline"
+    placeholder for the entire run instead of updating step by step the
+    way knowledge_base mode always has. `run_pipeline`/the compiled graph
+    don't need this: `graph.stream()` already yields after every node,
+    which `_run_graph_streaming` forwards directly.
     """
     state: GraphState = {
-        "query": query,
+        "query": contextualize_query(query, memory_context),
         "original_query": query,
         "docs": [],
         "cited_docs": [],
@@ -394,21 +428,37 @@ def run_hybrid(query: str, valid_document_ids: "set[str] | None" = None) -> Grap
         "correction_count": 0,
         "trace": [],
         "cache_hit": False,
+        "memory_context": memory_context,
     }
 
+    # `_step()` reports progress after each node the same way `graph.stream()`
+    # does for the compiled graph -- see this function's docstring for why
+    # that matters here specifically (no-op when `on_step` is None, e.g. the
+    # REST endpoint, which has no live channel to report progress over).
+    def _step() -> None:
+        if on_step is not None and state["trace"]:
+            on_step(state["trace"][-1])
+
     state = retrieve_node(state)
+    _step()
     state = grade_documents_node(state)
+    _step()
     while (
         not any(doc.get("relevant") for doc in state["docs"])
         and state["retrieval_retries"] < settings.max_retrieval_retries
     ):
         state = transform_query_node(state)
+        _step()
         state = retrieve_node(state)
+        _step()
         state = grade_documents_node(state)
+        _step()
 
     relevant_docs = [doc for doc in state["docs"] if doc.get("relevant")]
     state["cited_docs"] = relevant_docs
-    answer, model_calls = writer.generate_hybrid(state["original_query"], relevant_docs)
+    answer, model_calls = writer.generate_hybrid(
+        state["original_query"], relevant_docs, state.get("memory_context", "")
+    )
     state["answer"] = answer
     state["generation_retries"] = 1
     state["model_calls"] = (state["model_calls"] + model_calls)[-settings.max_trace_items:]
@@ -417,6 +467,7 @@ def run_hybrid(query: str, valid_document_ids: "set[str] | None" = None) -> Grap
         "generate_hybrid",
         f"blended draft created from {len(relevant_docs)} knowledge-base passage(s) plus general knowledge",
     )
+    _step()
 
     result, grade_model_calls = grader.grade_answer(state["original_query"], relevant_docs, state["answer"])
     state["grounded"] = bool(result.get("grounded"))

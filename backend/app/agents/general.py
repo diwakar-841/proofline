@@ -19,6 +19,7 @@ against evidence, so nothing here should ever look verified.
 from __future__ import annotations
 
 from app.agents.llm import LLMUnavailable, call_text, get_token_sink, last_model_call, stream_text
+from app.memory import prompt_with_memory
 
 GENERAL_SYSTEM = (
     "You are a knowledgeable, direct AI assistant. Answer the user's "
@@ -45,14 +46,15 @@ class GeneralAgent:
     a module-level singleton shared across concurrent requests must never
     stash per-call state on `self`."""
 
-    def run(self, query: str) -> dict:
+    def run(self, query: str, memory_context: str = "") -> dict:
+        prompt = prompt_with_memory(query, memory_context)
         sink = get_token_sink()
         try:
             if sink is None:
-                answer = call_text(GENERAL_SYSTEM, query, max_tokens=8192, role="generator")
+                answer = call_text(GENERAL_SYSTEM, prompt, max_tokens=8192, role="generator")
             else:
                 answer = stream_text(
-                    GENERAL_SYSTEM, query, max_tokens=8192, role="generator",
+                    GENERAL_SYSTEM, prompt, max_tokens=8192, role="generator",
                     on_token=lambda chunk: sink(chunk, "draft"),
                 ).text
             model_calls = [{"role": "generator", "mode": "general", **last_model_call()}]

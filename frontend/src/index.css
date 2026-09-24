@@ -129,7 +129,7 @@ h3 { font-size: 14px; letter-spacing: -.02em; }
    and a stray composer/knowledge-base line -- below it. */
 .empty-state { flex: 1; min-height: 300px; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 0 12px; }
 .empty-state strong { display: block; color: var(--ink); font-size: 17px; margin-bottom: 8px; }
-.message { display: flex; margin: 0 0 25px; gap: 11px; }
+.message { display: flex; margin: 0 0 20px; gap: 10px; }
 .message.user { justify-content: flex-end; }
 .message-avatar { display: grid; place-items: center; width: 27px; height: 27px; flex: 0 0 27px; border-radius: 9px; background: #26323a; color: #b9c6cd; font: 10px "DM Mono", monospace; }
 .message.user .message-avatar { order: 2; background: var(--lime); color: #11160d; }
@@ -143,6 +143,7 @@ h3 { font-size: 14px; letter-spacing: -.02em; }
 .message-label-row .message-label { margin: 0; }
 .trust-badge-wrap { position: relative; display: inline-flex; }
 .trust-badge { border: 0; cursor: pointer; font-family: "DM Mono", monospace; }
+.trust-badge.compact { cursor: default; }
 .trust-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; display: inline-block; }
 .trust-popover { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; display: flex; flex-direction: column; gap: 4px; width: 220px; padding: 10px 11px; border-radius: 10px; background: #1a232b; border: 1px solid rgba(255,255,255,.12); box-shadow: 0 8px 24px rgba(0,0,0,.35); font: 10px "DM Mono", monospace; color: var(--muted-2); white-space: normal; line-height: 1.5; }
 /* inline-block makes the bubble shrink-wrap its own text (a short
@@ -150,7 +151,7 @@ h3 { font-size: 14px; letter-spacing: -.02em; }
    the message column's width for long answers -- a plain block here
    was stretching every AI bubble to the full column width even for
    one-line replies, unlike the user's bubbles which hug their text. */
-.message-bubble { display: inline-block; max-width: 100%; padding: 14px 16px; border-radius: 14px; background: #1a232b; color: #dce4e8; line-height: 1.7; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+.message-bubble { display: inline-block; max-width: 100%; padding: 13px 15px; border-radius: 14px; background: #1a232b; color: #dce4e8; line-height: 1.6; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
 .message.user .message-bubble { background: var(--lime); color: #10140c; border-radius: 14px 14px 3px 14px; }
 .message.ai .message-bubble { border-radius: 3px 14px 14px 14px; }
 .answer-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 13px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.1); font: 10px "DM Mono", monospace; color: #9bb171; }

@@ -11,20 +11,26 @@ python -m venv .venv
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 
+# Install ML embeddings where compatible.
+# Termux/Android currently has no matching onnxruntime wheel for the Python
+# builds distributed there, so skip these optional extras instead of failing.
+if [ -n "${TERMUX_VERSION:-}" ] || [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then
+  echo "Skipping optional ML embeddings: onnxruntime is not available for this Termux/Python build."
+  echo "The backend will use deterministic hash embeddings."
+elif ! python -m pip install -r requirements-ml.txt; then
+  echo "Optional ML embeddings could not be installed on this Python build."
+  echo "The backend will continue with deterministic hash embeddings."
+fi
+
 if [ ! -f .env ]; then
   cp .env.example .env
 fi
 
-# NOTE: .env is left exactly as copied from .env.example. This script used to rewrite it
-# with three string replacements: two replaced a value with itself (no-ops left over from
-# an older SQLite setup), and one forced LLM_PROVIDER=local, which made the app silently
-# ignore any API key you added afterwards. LLM_PROVIDER=auto already falls back to the
-# built-in local answerer when no key is configured.
+# NOTE: .env is left exactly as copied from .env.example.
+# LLM_PROVIDER=auto falls back to the built-in local answerer when no key
+# is configured.
 
 cd "$ROOT/frontend"
-# The original Replit-generated lockfile used an internal registry hostname
-# that does not resolve from Android. The distributed lockfile uses npmjs.org,
-# and this explicit flag protects installs if a user's global npm config points
-# at a different registry.
 npm install --registry=https://registry.npmjs.org/
+
 echo "Termux setup complete. Start backend with: $ROOT/scripts/termux-run.sh"

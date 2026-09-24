@@ -4,9 +4,8 @@ import { Citation } from "../types";
 
 /**
  * Renders `content` with every bracketed citation marker (`[1]`, `[2]`, ...)
- * replaced by a real, interactive CitationBadge -- instead of leaving them
- * as inert "[1]" text with the actual source list only shown separately,
- * detached, below the message (see the Sources row in ChatWindow.tsx).
+ * replaced by a real, interactive CitationBadge in detailed views. The chat
+ * window can opt out so the conversation stays focused on the answer itself.
  *
  * This is a pure text-position substitution, not a semantic one: the
  * writer's system prompt (see agents/writer.py's WRITER_SYSTEM) requires
@@ -16,7 +15,19 @@ import { Citation } from "../types";
  * (see ClaimVerificationPanel.tsx), which can't be matched to exact text
  * spans and is shown separately instead of attempted inline here.
  */
-export default function AnswerText({ content, citations }: { content: string; citations?: Citation[] }) {
+export default function AnswerText({
+  content,
+  citations,
+  showCitations = true,
+}: {
+  content: string;
+  citations?: Citation[];
+  showCitations?: boolean;
+}) {
+  if (!showCitations) {
+    return <>{content.replace(/\s*\[\d+\](?=\s*[,.;:!?)]|$)/g, "").replace(/[ \t]{2,}/g, " ").trim()}</>;
+  }
+
   if (!citations?.length) return <>{content}</>;
 
   const byIndex = new Map(citations.map((citation) => [citation.index, citation]));

@@ -23,6 +23,7 @@ from app.agents.structured_query import StructuredQueryAgent
 from app.graph.pipeline import run_hybrid, run_pipeline
 from app.db.models import Conversation, Document, Message
 from app.config import settings
+from app.memory import build_conversation_memory
 
 # The three chat modes this project supports (see api/routes_chat.py's
 # ChatRequest.mode and api/websocket.py's payload["mode"] for the two
@@ -107,7 +108,9 @@ class OrchestratorAgent:
         )
         return [{"id": row.id, "filename": row.filename, "table_name": row.table_name} for row in rows]
 
-    def try_structured(self, query: str, structured_docs: list[dict]) -> dict | None:
+    def try_structured(
+        self, query: str, structured_docs: list[dict], memory_context: str = ""
+    ) -> dict | None:
         """Return a GraphState-shaped dict if `query` was answered via the
         structured (SQL) path, or None if it should fall through to the
         text-RAG graph. Any failure here (router hiccup, provider outage)
@@ -116,16 +119,20 @@ class OrchestratorAgent:
         if not structured_docs:
             return None
         try:
-            use_sql, router_calls = self.structured_query.applicable(query, structured_docs)
+            use_sql, router_calls = self.structured_query.applicable(
+                query, structured_docs, memory_context
+            )
         except Exception:
             return None
         if not use_sql:
             return None
-        final_state = self.structured_query.run(query, structured_docs)
+        final_state = self.structured_query.run(query, structured_docs, memory_context)
         final_state["model_calls"] = router_calls + final_state["model_calls"]
         return final_state
 
-    def try_predict(self, query: str, structured_docs: list[dict]) -> dict | None:
+    def try_predict(
+        self, query: str, structured_docs: list[dict], memory_context: str = ""
+    ) -> dict | None:
         """Return a GraphState-shaped dict if `query` was answered via the
         predictive-modeling path (agents/predict_agent.py), or None if it
         should fall through to the SQL path and then text-RAG. Checked
@@ -140,12 +147,14 @@ class OrchestratorAgent:
         if not structured_docs:
             return None
         try:
-            use_predict, router_calls = self.predict_query.applicable(query, structured_docs)
+            use_predict, router_calls = self.predict_query.applicable(
+                query, structured_docs, memory_context
+            )
         except Exception:
             return None
         if not use_predict:
             return None
-        final_state = self.predict_query.run(query, structured_docs)
+        final_state = self.predict_query.run(query, structured_docs, memory_context)
         final_state["model_calls"] = router_calls + final_state["model_calls"]
         return final_state
 
@@ -218,6 +227,7 @@ class OrchestratorAgent:
         mode = normalize_mode(mode)
 
         conversation_id = self.get_or_create_conversation(conversation_id, query, db, user_id=user_id)
+        memory_context = build_conversation_memory(conversation_id, db)
         self.record_user_message(conversation_id, query, db)
 
         if mode == "general":
@@ -225,7 +235,7 @@ class OrchestratorAgent:
             # predictive-model routing entirely -- "general" means the user
             # explicitly wants an ordinary, ungrounded API-style answer, not
             # one that happens to fall back to it.
-            final_state = self.general_query.run(query)
+            final_state = self.general_query.run(query, memory_context)
         else:
             # The relational documents table is the single source of truth for
             # what's currently in the Knowledge Base (that's what the KB page
@@ -245,14 +255,22 @@ class OrchestratorAgent:
             }
 
             structured_docs = self.structured_documents(db, user_id=user_id)
-            final_state = self.try_predict(query, structured_docs)
+            final_state = self.try_predict(query, structured_docs, memory_context)
             if final_state is None:
-                final_state = self.try_structured(query, structured_docs)
+                final_state = self.try_structured(query, structured_docs, memory_context)
             if final_state is None:
                 final_state = (
-                    run_pipeline(query, valid_document_ids=valid_document_ids)
+                    run_pipeline(
+                        query,
+                        valid_document_ids=valid_document_ids,
+                        memory_context=memory_context,
+                    )
                     if mode == "knowledge_base"
-                    else run_hybrid(query, valid_document_ids=valid_document_ids)
+                    else run_hybrid(
+                        query,
+                        valid_document_ids=valid_document_ids,
+                        memory_context=memory_context,
+                    )
                 )
 
         citations = self.record_assistant_message(conversation_id, final_state, db, mode=mode)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from app.agents.llm import LLMUnavailable, call_text, get_token_sink, last_model_call, stream_text
 from app.config import settings
+from app.memory import prompt_with_memory
 
 WRITER_SYSTEM = (
     "You are a careful research assistant. Answer the user's question using "
@@ -97,14 +98,14 @@ class WriterAgent:
             system, prompt, max_tokens=8192, role="generator", on_token=lambda chunk: sink(chunk, phase)
         ).text
 
-    def generate(self, query: str, docs: list[dict]) -> tuple[str, list[dict]]:
+    def generate(self, query: str, docs: list[dict], memory_context: str = "") -> tuple[str, list[dict]]:
         if not docs:
             return (
                 NO_EVIDENCE_MESSAGE,
                 [{"role": "generator", "provider": "local", "model": "fail-closed-v1", "latency_ms": 0, "degraded": True}],
             )
         context = self._context(docs)
-        prompt = f"Context passages:\n{context}\n\nQuestion: {query}"
+        prompt = f"Context passages:\n{context}\n\nQuestion: {prompt_with_memory(query, memory_context)}"
         try:
             answer = self._call_writer(WRITER_SYSTEM, prompt, phase="draft")
             return answer, [{"role": "generator", **last_model_call()}]
@@ -118,7 +119,7 @@ class WriterAgent:
                 [{"role": "generator", "provider": "local", "model": "fail-closed-v1", "latency_ms": 0, "degraded": True}],
             )
 
-    def generate_hybrid(self, query: str, docs: list[dict]) -> tuple[str, list[dict]]:
+    def generate_hybrid(self, query: str, docs: list[dict], memory_context: str = "") -> tuple[str, list[dict]]:
         """Chat mode "hybrid": blend knowledge-base evidence with the
         model's own general knowledge in a single answer, instead of
         refusing (like generate() above) the moment the knowledge base
@@ -128,14 +129,14 @@ class WriterAgent:
         if docs:
             context = self._context(docs)
             prompt = (
-                f"Context passages:\n{context}\n\nQuestion: {query}\n\n"
+                f"Context passages:\n{context}\n\nQuestion: {prompt_with_memory(query, memory_context)}\n\n"
                 "Answer using the context passages first, with citations, "
                 "and supplement with general knowledge only where the "
                 "passages leave gaps."
             )
         else:
             prompt = (
-                f"Question: {query}\n\nNo supporting passages were found in "
+                f"Question: {prompt_with_memory(query, memory_context)}\n\nNo supporting passages were found in "
                 "the knowledge base for this question. First say plainly that "
                 "the knowledge base had no evidence for it, then answer from "
                 "your own general knowledge/reasoning as a single flowing "
@@ -163,7 +164,14 @@ class WriterAgent:
                 ],
             )
 
-    def revise(self, query: str, docs: list[dict], draft: str, critique: str) -> tuple[str, list[dict]]:
+    def revise(
+        self,
+        query: str,
+        docs: list[dict],
+        draft: str,
+        critique: str,
+        memory_context: str = "",
+    ) -> tuple[str, list[dict]]:
         """Repair only the unsupported portions instead of blindly regenerating."""
         system = (
             WRITER_SYSTEM
@@ -176,7 +184,7 @@ class WriterAgent:
         )
         prompt = (
             f"Context passages:\n{self._context(docs)}\n\n"
-            f"Question: {query}\n\nDraft:\n{draft}\n\n"
+            f"Question: {prompt_with_memory(query, memory_context)}\n\nDraft:\n{draft}\n\n"
             f"Validator feedback:\n{critique}\n\nReturn the corrected answer only."
         )
         try:

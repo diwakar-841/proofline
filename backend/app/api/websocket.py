@@ -39,6 +39,7 @@ from app.db.session import SessionLocal
 from app.db.models import Document
 from app.agents.orchestrator import OrchestratorAgent, normalize_mode, route_of
 from app.agents.llm import reset_token_sink, set_token_sink
+from app.memory import build_conversation_memory, contextualize_query
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,9 @@ def _oversized(raw: str) -> bool:
     return len(raw.encode("utf-8")) > settings.max_chat_body_bytes
 
 
-def _try_tabular(query: str, structured_docs: list[dict]) -> dict | None:
+def _try_tabular(
+    query: str, structured_docs: list[dict], memory_context: str = ""
+) -> dict | None:
     """Same order as OrchestratorAgent.handle_query: predictive model first
     (a new, hypothetical case), then SQL (a statistic over existing rows).
     Returns None to fall through to the text-RAG graph.
@@ -80,9 +83,9 @@ def _try_tabular(query: str, structured_docs: list[dict]) -> dict | None:
     with it every other connected client -- the way a plain synchronous call
     here would.
     """
-    final_state = orchestrator.try_predict(query, structured_docs)
+    final_state = orchestrator.try_predict(query, structured_docs, memory_context)
     if final_state is None:
-        final_state = orchestrator.try_structured(query, structured_docs)
+        final_state = orchestrator.try_structured(query, structured_docs, memory_context)
     return final_state
 
 
@@ -147,7 +150,9 @@ def _run_graph_streaming(graph, initial_state: dict, event_queue: "_ThreadSafeEv
         event_queue.put(("done", final_state, None))
 
 
-def _run_general_streaming(query: str, event_queue: "_ThreadSafeEventQueue") -> None:
+def _run_general_streaming(
+    query: str, memory_context: str, event_queue: "_ThreadSafeEventQueue"
+) -> None:
     """Mode "general" twin of `_run_graph_streaming` above: runs
     GeneralAgent.run() (blocking: one LLM call) on a worker thread and
     pushes a "done" sentinel with the result, or None on an unexpected
@@ -155,9 +160,44 @@ def _run_general_streaming(query: str, event_queue: "_ThreadSafeEventQueue") -> 
     hanging forever."""
     result = None
     try:
-        result = orchestrator.general_query.run(query)
+        result = orchestrator.general_query.run(query, memory_context)
     finally:
         event_queue.put(("done", result, None))
+
+
+def _run_hybrid_streaming(
+    query: str,
+    valid_document_ids: "set[str] | None",
+    memory_context: str,
+    event_queue: "_ThreadSafeEventQueue",
+) -> None:
+    """Mode "hybrid" twin of `_run_graph_streaming` above: runs run_hybrid()
+    (retrieve -> grade -> optional retry loop -> generate_hybrid -> grade_answer)
+    on a worker thread, forwarding each stage's trace entry to the event queue
+    as soon as it happens via run_hybrid's `on_step` callback.
+
+    Previously this mode called `run_hybrid()` directly with no callback and
+    only sent its "step" events to the client after the entire run finished,
+    so the frontend's activity panel showed nothing but its empty-trace
+    "starting the evidence pipeline" placeholder for the full duration of a
+    hybrid turn -- which runs the same multi-step, multi-LLM-call retrieval
+    and grading work knowledge_base mode does, so that could easily be
+    15-30+ seconds of apparent silence before the answer (and every step
+    that led to it) appeared all at once. See run_hybrid's docstring in
+    graph/pipeline.py for the full explanation."""
+    final_state = None
+    try:
+        def _on_step(step: dict) -> None:
+            event_queue.put(("step", step["node"], step.get("detail", "")))
+
+        final_state = run_hybrid(
+            query,
+            valid_document_ids,
+            on_step=_on_step,
+            memory_context=memory_context,
+        )
+    finally:
+        event_queue.put(("done", final_state, None))
 
 
 def _observe_worker(task: "asyncio.Task") -> None:
@@ -283,20 +323,12 @@ async def chat_ws(websocket: WebSocket):
                 except ValueError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc)})
                     continue
+                memory_context = build_conversation_memory(conversation_id, db)
                 orchestrator.record_user_message(conversation_id, query, db)
                 # Tell the client which conversation this turn (and any
                 # newly-created conversation id) belongs to right away, so a
                 # page reload mid-answer still resumes the right thread.
                 await websocket.send_json({"type": "meta", "conversation_id": conversation_id})
-
-                # Same guarantee as the REST path (see OrchestratorAgent.handle_query):
-                # resolve the currently active Knowledge Base sources from the DB and
-                # constrain retrieval to them, so a deleted document's chunks can never
-                # be surfaced over this channel either. Filtering by owner_id is what
-                # keeps this channel tenant-isolated the same way the REST path is.
-                valid_document_ids = {
-                    row.id for row in db.query(Document.id).filter(Document.user_id == owner_id).all()
-                }
 
                 try:
                     if mode == "general":
@@ -304,13 +336,27 @@ async def chat_ws(websocket: WebSocket):
                         # / predictive routing and the knowledge-base cache
                         # entirely -- the user explicitly asked for a direct,
                         # ungrounded answer, not one that happens to fall
-                        # back to it. See agents/general.py.
+                        # back to it. See agents/general.py. Notably, this
+                        # means it never needs `valid_document_ids` below, so
+                        # that lookup is skipped for this mode entirely: it
+                        # used to run unconditionally before this branch on
+                        # every single turn regardless of mode, which meant
+                        # every general-mode message paid for a Documents
+                        # table scan its own code path never touches -- pure
+                        # overhead that grows with the size of the knowledge
+                        # base the user had already built up, and the kind
+                        # of thing that reads as "general mode feels slower
+                        # right after using knowledge_base/hybrid mode" even
+                        # though it's really just wasted, mode-independent
+                        # per-turn work.
                         await websocket.send_json({
                             "type": "step",
                             "node": "general",
                             "detail": "answering directly from general knowledge, without knowledge-base retrieval",
                         })
-                        final_state = await _run_streamed(websocket, _run_general_streaming, query)
+                        final_state = await _run_streamed(
+                            websocket, _run_general_streaming, query, memory_context
+                        )
                         if final_state is None:
                             await websocket.send_json({"type": "error", "message": "general mode produced no result"})
                             continue
@@ -339,6 +385,17 @@ async def chat_ws(websocket: WebSocket):
                         })
                         continue
 
+                    # Same guarantee as the REST path (see OrchestratorAgent.handle_query):
+                    # resolve the currently active Knowledge Base sources from the DB and
+                    # constrain retrieval to them, so a deleted document's chunks can never
+                    # be surfaced over this channel either. Filtering by owner_id is what
+                    # keeps this channel tenant-isolated the same way the REST path is.
+                    # Only knowledge_base and hybrid ever use this, hence it living here
+                    # rather than unconditionally above (see the "general" branch's comment).
+                    valid_document_ids = {
+                        row.id for row in db.query(Document.id).filter(Document.user_id == owner_id).all()
+                    }
+
                     # Structured (tabular) questions are resolved before the
                     # graph is even touched -- see this module's docstring
                     # and OrchestratorAgent.try_structured. A router hiccup
@@ -348,7 +405,13 @@ async def chat_ws(websocket: WebSocket):
                     # aggregate/predictive question is better answered by
                     # querying the table directly than by blending passages.
                     structured_docs = orchestrator.structured_documents(db, user_id=owner_id)
-                    final_state = await asyncio.to_thread(_try_tabular, query, structured_docs) if structured_docs else None
+                    final_state = (
+                        await asyncio.to_thread(
+                            _try_tabular, query, structured_docs, memory_context
+                        )
+                        if structured_docs
+                        else None
+                    )
 
                     if final_state is not None:
                         if _route_of(final_state) == "predictive_model":
@@ -365,14 +428,24 @@ async def chat_ws(websocket: WebSocket):
                         # graph/pipeline.run_hybrid's docstring on why an
                         # intentionally-partial-evidence answer must never
                         # be cached under the same key a strict
-                        # knowledge_base query could later hit). Runs on a
-                        # worker thread, same reasoning as the graph below:
-                        # this is blocking (LLM calls, vector search) and
-                        # must not stall the event loop for every other
-                        # connected client.
-                        final_state = await asyncio.to_thread(run_hybrid, query, valid_document_ids)
-                        for item in final_state["trace"]:
-                            await websocket.send_json({"type": "step", "node": item["node"], "detail": item["detail"]})
+                        # knowledge_base query could later hit). Streamed via
+                        # _run_hybrid_streaming/_run_streamed, same as the
+                        # graph below: runs on a worker thread (blocking LLM
+                        # calls, vector search) so it doesn't stall the event
+                        # loop for every other connected client, and forwards
+                        # each stage's "step" event to the client as it
+                        # happens rather than only after the whole run
+                        # finishes -- see _run_hybrid_streaming's docstring.
+                        final_state = await _run_streamed(
+                            websocket,
+                            _run_hybrid_streaming,
+                            query,
+                            valid_document_ids,
+                            memory_context,
+                        )
+                        if final_state is None:
+                            await websocket.send_json({"type": "error", "message": "hybrid mode produced no result"})
+                            continue
                     else:
                         # Same semantic answer cache the REST endpoint uses (see
                         # graph/pipeline.py) -- a paraphrase of a question this
@@ -381,7 +454,11 @@ async def chat_ws(websocket: WebSocket):
                         # the graph at all. We still emit one synthetic "step"
                         # event so the frontend's activity panel shows something
                         # rather than a silent instant jump to the final answer.
-                        cached = lookup_cached_answer(query, valid_document_ids)
+                        cached = (
+                            None
+                            if memory_context
+                            else lookup_cached_answer(query, valid_document_ids)
+                        )
                         if cached is not None:
                             final_state = dict(cached)
                             final_state["trace"] = final_state["trace"] + [
@@ -395,7 +472,7 @@ async def chat_ws(websocket: WebSocket):
                             })
                         else:
                             initial_state = {
-                                "query": query,
+                                "query": contextualize_query(query, memory_context),
                                 "original_query": query,
                                 "docs": [],
                                 "cited_docs": [],
@@ -414,13 +491,15 @@ async def chat_ws(websocket: WebSocket):
                                 "correction_count": 0,
                                 "trace": [],
                                 "cache_hit": False,
+                                "memory_context": memory_context,
                             }
                             final_state = await _run_streamed(websocket, _run_graph_streaming, graph, initial_state)
                             if final_state is None:
                                 await websocket.send_json({"type": "error", "message": "pipeline produced no result"})
                                 continue
                             final_state["cache_hit"] = False
-                            store_cached_answer(query, valid_document_ids, final_state)
+                            if not memory_context:
+                                store_cached_answer(query, valid_document_ids, final_state)
 
                     citations = orchestrator.record_assistant_message(conversation_id, final_state, db, mode=mode)
 

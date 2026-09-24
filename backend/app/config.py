@@ -172,6 +172,15 @@ class Settings(BaseSettings):
     cache_ttl_seconds: float = 900
     cache_similarity_threshold: float = 0.96
 
+    # --- Conversation memory ---
+    # Reuse the already-persisted conversation rows instead of adding a
+    # second memory service. Only the recent bounded tail is placed in model
+    # prompts, so follow-ups work without unbounded token/cost growth.
+    memory_enabled: bool = True
+    memory_max_messages: int = 8
+    memory_max_chars: int = 6_000
+    memory_max_message_chars: int = 1_200
+
     # --- Concurrency ---
     # Both of these fan out independent, blocking network calls (one Qdrant
     # search per query variant; one grading LLM call per retrieved passage)

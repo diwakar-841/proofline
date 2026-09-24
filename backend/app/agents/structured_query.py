@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from app.agents.llm import LLMUnavailable, call_json, last_model_call
 from app.config import settings
+from app.memory import prompt_with_memory
 from app.rag.structured_store import get_structured_store
 
 ROUTER_SYSTEM = (
@@ -85,7 +86,9 @@ class StructuredQueryAgent:
             )
         return "\n".join(blocks)
 
-    def applicable(self, query: str, structured_docs: list[dict]) -> tuple[bool, list[dict]]:
+    def applicable(
+        self, query: str, structured_docs: list[dict], memory_context: str = ""
+    ) -> tuple[bool, list[dict]]:
         """Cheap routing check. Returns (should_use_sql, model_calls)."""
         if not structured_docs:
             return False, []
@@ -95,7 +98,8 @@ class StructuredQueryAgent:
         try:
             result = call_json(
                 ROUTER_SYSTEM,
-                f"Available tables:\n{schema_context}\n\nQuestion: {query}",
+                f"Available tables:\n{schema_context}\n\nQuestion: "
+                f"{prompt_with_memory(query, memory_context)}",
                 max_tokens=300,
                 role="planner",
             )
@@ -107,7 +111,9 @@ class StructuredQueryAgent:
             # agent in this pipeline.
             return False, []
 
-    def run(self, query: str, structured_docs: list[dict]) -> dict:
+    def run(
+        self, query: str, structured_docs: list[dict], memory_context: str = ""
+    ) -> dict:
         """Returns a GraphState-shaped dict (see graph/pipeline.py) so the
         orchestrator can hand either path's output to the same response
         shaping and persistence code."""
@@ -126,7 +132,10 @@ class StructuredQueryAgent:
         allowed_tables = [doc["table_name"] for doc in structured_docs if doc.get("table_name")]
 
         for attempt in range(settings.sql_max_attempts):
-            prompt = f"Available tables:\n{schema_context}\n\nQuestion: {query}"
+            prompt = (
+                f"Available tables:\n{schema_context}\n\nQuestion: "
+                f"{prompt_with_memory(query, memory_context)}"
+            )
             if last_error:
                 prompt += f"\n\nThe previous query failed with: {last_error}\nFix it and try again."
             try:
@@ -156,7 +165,9 @@ class StructuredQueryAgent:
             )
             return self._degraded_state(message, trace, model_calls, sql=None)
 
-        answer = self._summarize(query, sql, columns, rows, model_calls, trace)
+        answer = self._summarize(
+            query, sql, columns, rows, model_calls, trace, memory_context
+        )
         # Cite only the tables the query actually touched. Listing every uploaded
         # CSV for every answer attributed the result to files it never read.
         lowered_sql = sql.lower()
@@ -197,12 +208,14 @@ class StructuredQueryAgent:
         rows: list[tuple],
         model_calls: list[dict],
         trace: list[dict],
+        memory_context: str = "",
     ) -> str:
         preview = [dict(zip(columns, row)) for row in rows[:20]]
         try:
             result = call_json(
                 ANSWER_SYSTEM,
-                f"Question: {query}\n\nSQL used: {sql}\n\nResult rows: {preview}",
+                f"Question: {prompt_with_memory(query, memory_context)}\n\n"
+                f"SQL used: {sql}\n\nResult rows: {preview}",
                 max_tokens=400,
                 role="generator",
             )

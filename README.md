@@ -43,6 +43,21 @@ client IP — a client can't dodge the REST throttle by switching to the
 socket. Pick whichever channel fits your client; there's no need to build
 both into a new integration unless you also want live progress.
 
+### Conversation memory
+
+Chat is memory-aware within each conversation. Before answering a new turn,
+the backend reads a small, bounded tail of that conversation's persisted
+messages and supplies it as context to the general, knowledge-base, hybrid,
+SQL, and prediction routes. This makes follow-ups such as “what about the
+previous one?” work without adding a vector database, a second memory service,
+or an ever-growing prompt. Memory is conversation-scoped rather than
+universal across all chats, which avoids carrying private context into a new
+chat.
+
+The defaults are lightweight and can be tuned with `MEMORY_ENABLED`,
+`MEMORY_MAX_MESSAGES`, `MEMORY_MAX_CHARS`, and
+`MEMORY_MAX_MESSAGE_CHARS`.
+
 ## Setup
 
 ### Backend

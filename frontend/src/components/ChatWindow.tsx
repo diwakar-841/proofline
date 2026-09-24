@@ -1,8 +1,5 @@
 import { ChangeEvent, useEffect, useRef, useState } from "react";
-import AgentActivityPanel from "./AgentActivityPanel";
 import AnswerText from "./AnswerText";
-import CitationBadge from "./CitationBadge";
-import ClaimVerificationPanel from "./ClaimVerificationPanel";
 import TrustBadge from "./TrustBadge";
 import { CloseIcon, CopyIcon, FileIcon } from "./Icons";
 import { useToast } from "./Toast";
@@ -13,9 +10,9 @@ import { copyText } from "../utils/exportChat";
 import { ChatMode } from "../types";
 
 const MODE_OPTIONS: { value: ChatMode; label: string; hint: string }[] = [
-  { value: "knowledge_base", label: "Knowledge Base", hint: "Answers only from retrieved, graded evidence." },
-  { value: "general", label: "General", hint: "A direct AI answer, not grounded in your documents." },
-  { value: "hybrid", label: "Hybrid", hint: "Blends knowledge-base evidence with general knowledge." },
+  { value: "knowledge_base", label: "Knowledge Base", hint: "Use your uploaded documents." },
+  { value: "general", label: "General", hint: "Use the assistant's general knowledge." },
+  { value: "hybrid", label: "Hybrid", hint: "Combine documents with general knowledge." },
 ];
 
 const MODE_LABELS: Record<ChatMode, string> = {
@@ -25,7 +22,7 @@ const MODE_LABELS: Record<ChatMode, string> = {
 };
 
 export default function ChatWindow() {
-  const { turns, trace, busy, error, loadingHistory, send, streaming, mode, setMode } = useChat();
+  const { turns, busy, error, loadingHistory, send, streaming, mode, setMode } = useChat();
   const { user } = useAuth();
   const { toast } = useToast();
   const [input, setInput] = useState("");
@@ -41,7 +38,7 @@ export default function ChatWindow() {
   useEffect(() => {
     const node = turnsRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [turns, trace, streaming]);
+  }, [turns, streaming]);
 
   // Close the mode dropdown on an outside click or Escape, same as any
   // other menu -- it shouldn't stay open once the user looks elsewhere.
@@ -103,7 +100,11 @@ export default function ChatWindow() {
   }
 
   async function copyAnswer(text: string) {
-    const ok = await copyText(text);
+    const cleanText = text
+      .replace(/\s*\[\d+\](?=\s*[,.;:!?)]|$)/g, "")
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
+    const ok = await copyText(cleanText);
     toast(ok ? "Answer copied" : "Couldn't copy to the clipboard", ok ? "success" : "error");
   }
 
@@ -130,7 +131,7 @@ export default function ChatWindow() {
               <div className="hero">
                 <div className="brand-mark" style={{ margin: "0 auto 20px" }}>P</div>
                 <h2 className="hero-title">{user ? `Hello, ${user.name.split(" ")[0]}` : "Hello"}</h2>
-                <p className="hero-lede">Ask a question your evidence can answer. Every answer is checked against your sources.</p>
+                <p className="hero-lede">Ask anything and get a clear, useful answer.</p>
               </div>
             </div>
           )}
@@ -151,7 +152,7 @@ export default function ChatWindow() {
                     <span className="badge mode-tag">{MODE_LABELS[turn.mode]}</span>
                   )}
                   {turn.role === "assistant" && turn.score !== undefined && (
-                    <TrustBadge verified={turn.verified ?? false} score={turn.score} claimCoverage={turn.claimCoverage} />
+                    <TrustBadge verified={turn.verified ?? false} score={turn.score} compact />
                   )}
                 </div>
               <div className="message-bubble">
@@ -161,24 +162,7 @@ export default function ChatWindow() {
                       <span>{turn.attachment}</span>
                     </div>
                   )}
-                  <AnswerText content={turn.content} citations={turn.citations} />
-                  {turn.role === "assistant" && (
-                    <>
-                      {turn.citations?.length ? (
-                        <div className="citation-row">
-                          <span>Sources</span>
-                          {turn.citations.map((citation) => <CitationBadge key={citation.index} citation={citation} />)}
-                        </div>
-                      ) : null}
-                      {turn.claims?.length ? <ClaimVerificationPanel claims={turn.claims} /> : null}
-                      {turn.corrections ? (
-                        <div className="answer-meta">
-                          Self-corrected {turn.corrections} time{turn.corrections === 1 ? "" : "s"} ·{" "}
-                          {turn.modelCalls?.length ? turn.modelCalls.map((call) => `${call.role}/${call.provider}`).join(" · ") : "model route unavailable"}
-                        </div>
-                      ) : null}
-                    </>
-                  )}
+                  <AnswerText content={turn.content} citations={turn.citations} showCitations={false} />
                 </div>
                 {turn.role === "assistant" && turn.content && (
                   <div className="message-actions">
@@ -187,11 +171,6 @@ export default function ChatWindow() {
                     </button>
                   </div>
                 )}
-                {turn.correctionTrace?.length ? (
-                  <div className="run-trace">
-                    <AgentActivityPanel steps={turn.correctionTrace} live={false} />
-                  </div>
-                ) : null}
               </div>
             </div>
           ))}
@@ -211,9 +190,7 @@ export default function ChatWindow() {
               <div className="message-avatar">P</div>
               <div className="message-body">
                 <div className="message-label-row">
-                  <div className="message-label">
-                    Proofline{streaming.phase === "repair" ? " · revising answer" : ""}
-                  </div>
+                  <div className="message-label">Proofline</div>
                 </div>
                 <div className="message-bubble">
                   {streaming.text}
@@ -225,7 +202,6 @@ export default function ChatWindow() {
           {error && <div className="badge warn" role="alert">{error}</div>}
         </div>
       </div>
-      {busy && <AgentActivityPanel steps={trace} />}
       <div className="composer">
         <div className="composer-stack">
         <div className="composer-bar">
