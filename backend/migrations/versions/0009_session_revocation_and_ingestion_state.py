@@ -22,6 +22,21 @@ Idempotent (`IF NOT EXISTS`) for the same reason as migration 0007 --
 app/db/session.py's init_db() adds the same columns for databases that
 were never migrated with Alembic.
 
+CRASH FIX (2026-09-25): this revision id is 43 characters long, but
+Alembic's default `alembic_version.version_num` column is
+`VARCHAR(32)` (see migration 0006 at 31 chars -- already close to the
+limit). Every deploy was crash-looping because the final bookkeeping
+`UPDATE alembic_version SET version_num='0009_session_revocation_and_
+ingestion_state' ...` was rejected by Postgres with `value too long
+for type character varying(32)` (SQLSTATE 22001), so this migration
+never committed and the container never started.
+
+Fix: widen that column as the *first* statement below, inside this
+migration's own transaction, before Alembic's internal version-stamp
+UPDATE runs at the end of it. This both unblocks this deploy and
+future-proofs the project against any later descriptive revision id
+longer than 32 chars (rather than only patching this one id).
+
 Revision ID: 0009_session_revocation_and_ingestion_state
 Revises: 0008_message_mode
 Create Date: 2026-09-24
@@ -36,6 +51,11 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Must run first: widens the column Alembic itself writes the revision
+    # id into, so the UPDATE alembic_version ... that Alembic issues after
+    # this function returns no longer overflows VARCHAR(32). 255 gives
+    # generous headroom for future descriptive revision ids.
+    op.execute("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(255)")
     op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0")
     op.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS status VARCHAR NOT NULL DEFAULT 'completed'")
     op.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS error_message TEXT")
