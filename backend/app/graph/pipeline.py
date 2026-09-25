@@ -19,10 +19,12 @@ import hashlib
 from langgraph.graph import END, StateGraph
 
 from app.config import settings
+from app.agents import arbiter
 from app.agents.grader import GraderAgent
 from app.agents.retriever import RetrieverAgent
 from app.agents.writer import WriterAgent
 from app.cache.semantic_cache import SemanticCache
+from app.evaluation import confidence as confidence_module
 from app.memory import contextualize_query
 from app.observability.metrics import observe_cache_lookup
 
@@ -48,6 +50,12 @@ class GraphState(TypedDict):
     trace: list[dict]
     cache_hit: bool
     memory_context: str
+    # Independent-provider disagreement + cross-claim contradiction check
+    # (see agents/arbiter.py), and the calibrated confidence breakdown
+    # derived from it (see evaluation/confidence.py) -- both computed in
+    # grade_answer_node/run_hybrid, alongside the existing grounding check.
+    arbitration: dict
+    confidence: dict
 
 
 retriever = RetrieverAgent()
@@ -233,11 +241,35 @@ def grade_answer_node(state: GraphState) -> GraphState:
     state["claims"] = result.get("claims", [])
     state["claim_coverage"] = float(result.get("claim_coverage", state["groundedness_score"]))
     state["model_calls"] = (state["model_calls"] + model_calls)[-settings.max_trace_items:]
+
+    # A second, independently-provider-routed grading pass (when one is
+    # actually configured -- see agents/arbiter.py) plus a zero-cost
+    # cross-claim contradiction check, folded into the calibrated
+    # confidence this turn reports alongside the raw groundedness score.
+    primary_role = "validator" if result.get("validator") == "validator-router" else "critic"
+    arbitration, arb_calls = arbiter.arbitrate(
+        state["original_query"], relevant_docs, state["answer"], result, primary_role
+    )
+    state["arbitration"] = arbitration
+    state["model_calls"] = (state["model_calls"] + arb_calls)[-settings.max_trace_items:]
+    state["confidence"] = confidence_module.calibrate(
+        cited_docs=state["cited_docs"],
+        groundedness_score=state["groundedness_score"],
+        arbitration=arbitration,
+    ).as_dict()
+
     _log(
         state,
         "grade_answer",
         f"grounded={state['grounded']} relevant={state['relevant']} score={state['groundedness_score']:.2f} claim_coverage={state['claim_coverage']:.2f}",
     )
+    if arbitration.get("ran") or arbitration.get("contradictions"):
+        _log(
+            state,
+            "arbitrate",
+            f"independent verifier score_spread={arbitration.get('score_spread', 0.0):.2f}, "
+            f"{len(arbitration.get('contradictions', []))} contradiction(s) flagged",
+        )
     return state
 
 
@@ -341,6 +373,8 @@ def run_pipeline(
         "trace": [],
         "cache_hit": False,
         "memory_context": memory_context,
+        "arbitration": {},
+        "confidence": {},
     }
     # This used to run under a single process-wide lock, serializing every
     # RAG query behind whichever one happened to be running -- regardless of
@@ -429,6 +463,8 @@ def run_hybrid(
         "trace": [],
         "cache_hit": False,
         "memory_context": memory_context,
+        "arbitration": {},
+        "confidence": {},
     }
 
     # `_step()` reports progress after each node the same way `graph.stream()`
@@ -480,6 +516,19 @@ def run_hybrid(
     state["claims"] = result.get("claims", [])
     state["claim_coverage"] = float(result.get("claim_coverage", state["groundedness_score"]))
     state["model_calls"] = (state["model_calls"] + grade_model_calls)[-settings.max_trace_items:]
+
+    primary_role = "validator" if result.get("validator") == "validator-router" else "critic"
+    arbitration, arb_calls = arbiter.arbitrate(
+        state["original_query"], relevant_docs, state["answer"], result, primary_role
+    )
+    state["arbitration"] = arbitration
+    state["model_calls"] = (state["model_calls"] + arb_calls)[-settings.max_trace_items:]
+    state["confidence"] = confidence_module.calibrate(
+        cited_docs=relevant_docs,
+        groundedness_score=state["groundedness_score"],
+        arbitration=arbitration,
+    ).as_dict()
+
     _log(
         state,
         "grade_answer",

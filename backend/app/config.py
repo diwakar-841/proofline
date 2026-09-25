@@ -290,6 +290,26 @@ class Settings(BaseSettings):
     # `eval_runner.py --gate`.
     eval_regression_tolerance: float = 0.05
 
+    # --- Evidence plane: model arbitration + calibrated confidence ---
+    # Independent-provider verification (see agents/arbiter.py) only makes
+    # an extra model call when critic_provider and validator_provider are
+    # both explicitly set to two DIFFERENT providers -- see
+    # arbiter._other_provider -- so this flag exists purely as an escape
+    # hatch to disable that behavior outright (e.g. to save cost) without
+    # having to unset either provider override.
+    enable_arbitration: bool = True
+    # Half-life (days) used by evaluation/confidence.py's source-freshness
+    # component: a cited chunk this many days old contributes 0.5 to its
+    # freshness score, decaying exponentially from there. Long by default
+    # so ordinary documents aren't penalized just for being a few weeks
+    # old -- this rewards genuinely fresh evidence over genuinely stale
+    # evidence, not same-day uploads over yesterday's.
+    confidence_freshness_half_life_days: float = 365.0
+    # Floor for eval_runner.py's aggregate evidence_coverage metric (see
+    # evaluation/metrics.py) -- mirrors eval_min_groundedness_score's role
+    # for the groundedness metric.
+    eval_min_evidence_coverage: float = 0.75
+
     @property
     def origins(self) -> list[str]:
         return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
@@ -339,6 +359,7 @@ class Settings(BaseSettings):
         "sql_timeout_seconds",
         "db_wait_timeout_seconds",
         "db_wait_interval_seconds",
+        "confidence_freshness_half_life_days",
     )
     @classmethod
     def positive_floats(cls, value: float) -> float:

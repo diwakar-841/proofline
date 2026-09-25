@@ -14,6 +14,52 @@ export interface Citation {
   /** Only present for a "structured" citation -- the exact read-only SQL
    * executed against the source table (see agents/structured_query.py). */
   sql?: string | null;
+  /** Stable, versioned provenance id for this piece of evidence -- see
+   * evidence/registry.py. The same document chunk (or SQL query, or model
+   * explanation passage) always resolves to the same evidence_id, even
+   * across re-ingestion. Null for citations recorded before this existed. */
+  evidence_id?: string | null;
+  /** Which ingestion attempt of the source document produced this
+   * evidence (see api/routes_documents.py's doc.attempts). Absent for
+   * structured/model-evidence citations, which have no ingestion version. */
+  version?: number | null;
+}
+
+/** The calibrated confidence breakdown behind a turn's trust badge (see
+ * evaluation/confidence.py) -- a second, complementary figure alongside
+ * groundedness_score: how much the *process* that produced the answer
+ * deserves trust, not just whether the critic approved this draft. */
+export interface ConfidenceBreakdown {
+  retrieval_quality: number;
+  verifier_agreement: number;
+  source_freshness: number;
+  model_fit_quality: number;
+  overall: number;
+  notes: string[];
+}
+
+/** A contradiction agents/arbiter.py's find_contradictions flagged between
+ * two claims that cite overlapping evidence but disagree on `supported`. */
+export interface Contradiction {
+  claim_a: string;
+  claim_b: string;
+  shared_citation_indices: number[];
+}
+
+/** Independent-provider verification + contradiction check (see
+ * agents/arbiter.py). `ran` is false whenever there's no second,
+ * genuinely independent provider configured to check against -- the
+ * common case for a single-provider deployment. */
+export interface Arbitration {
+  ran: boolean;
+  reason?: string;
+  primary_role?: string;
+  secondary_role?: string;
+  primary_score?: number;
+  secondary_score?: number;
+  score_spread?: number;
+  secondary_grounded?: boolean;
+  contradictions: Contradiction[];
 }
 
 /** Which chat mode answered a turn. "knowledge_base" (default): the
@@ -32,6 +78,11 @@ export interface ClaimCheck {
   claim: string;
   supported: boolean;
   citation_indices: number[];
+  /** Durable evidence ids the claim's citation_indices resolved to (see
+   * evidence/registry.py's attach_evidence_ids) -- empty when a citation
+   * doesn't resolve to stable evidence (an older ingestion, or an
+   * out-of-range index). */
+  evidence_ids?: string[];
 }
 
 export interface ModelCall {
@@ -59,6 +110,13 @@ export interface Message {
    * recorded before that column existed (see GET
    * /api/chat/conversations/{id}/messages). */
   mode?: ChatMode;
+  /** Calibrated confidence persisted with the message (migration 0010) --
+   * `confidence` is the quick-filter scalar (mirrors groundedness_score),
+   * `confidence_breakdown` the full per-component detail (mirrors claims).
+   * Both null for messages recorded before this existed. */
+  confidence?: number | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
+  arbitration?: Arbitration | null;
   created_at: string;
 }
 
@@ -117,6 +175,11 @@ export interface Turn {
   /** Which chat mode produced this turn (see ChatMode) -- undefined for
    * turns hydrated from before this field existed. */
   mode?: ChatMode;
+  /** Calibrated confidence + independent-verifier arbitration for this
+   * turn (see ConfidenceBreakdown/Arbitration) -- undefined for turns
+   * hydrated from before these existed. */
+  confidence?: ConfidenceBreakdown;
+  arbitration?: Arbitration;
 }
 
 export interface DocumentSummary {
@@ -188,6 +251,8 @@ export interface WsFinalEvent {
   /** Which chat mode this turn was answered under -- see ChatMode. Falls
    * back to "knowledge_base" on the frontend when absent (older server). */
   mode?: ChatMode;
+  confidence?: ConfidenceBreakdown;
+  arbitration?: Arbitration;
 }
 
 export interface WsErrorEvent {

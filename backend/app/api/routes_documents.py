@@ -329,7 +329,14 @@ def _ingest_document_with_session(
 
     vector_store = get_vector_store()
     try:
-        num_added = vector_store.add_chunks(chunks, document_id=document_id)
+        # `doc.attempts` is this ingestion's attempt number (bumped above
+        # for a retried failed upload, set to 1 for a first attempt) --
+        # reused as-is as the evidence plane's per-document `version`, so
+        # every chunk this call indexes is stamped with "produced by
+        # ingestion attempt N of this document_id" (see
+        # evidence/registry.py's stamp_vector_payload and
+        # rag/vector_store.py's add_chunks).
+        num_added = vector_store.add_chunks(chunks, document_id=document_id, version=doc.attempts or 1)
     except Exception as exc:
         # Embedding or vector-store failure: previously escaped as a bare 500 and
         # left the freshly-created SQLite table behind as an orphan.

@@ -29,6 +29,8 @@ from __future__ import annotations
 
 from app.agents.llm import LLMUnavailable, call_json, last_model_call
 from app.config import settings
+from app.evaluation.confidence import calibrate
+from app.evidence.registry import evidence_id_for_query
 from app.memory import prompt_with_memory
 from app.rag.structured_store import get_structured_store
 
@@ -180,6 +182,12 @@ class StructuredQueryAgent:
                 "source": doc["filename"],
                 "modality": "structured",
                 "sql": sql,
+                # Identifies this exact (table, query) pair as evidence -- see
+                # evidence/registry.py's evidence_id_for_query. Stable across
+                # turns: the same question phrased differently that happens
+                # to generate the same SQL against the same table resolves to
+                # the same evidence_id.
+                "evidence_id": evidence_id_for_query(doc["table_name"], sql) if doc.get("table_name") else None,
             }
             for i, doc in enumerate(cited_docs)
         ]
@@ -198,6 +206,12 @@ class StructuredQueryAgent:
             "correction_count": 0,
             "cache_hit": False,
             "structured_sql": sql,
+            # A SQL result is exact by construction, not a fuzzy top-k
+            # retrieval match, so retrieval_quality is overridden to 1.0
+            # rather than computed from a (nonexistent) similarity score --
+            # see evaluation/confidence.py's calibrate() docstring.
+            "arbitration": {"ran": False, "reason": "deterministic SQL evidence has nothing to arbitrate", "contradictions": []},
+            "confidence": calibrate(cited_docs=None, groundedness_score=1.0, retrieval_quality_override=1.0).as_dict(),
         }
 
     def _summarize(
@@ -250,4 +264,6 @@ class StructuredQueryAgent:
             "correction_count": 0,
             "cache_hit": False,
             "structured_sql": sql,
+            "arbitration": {"ran": False, "reason": "no verified result to arbitrate", "contradictions": []},
+            "confidence": calibrate(cited_docs=None, groundedness_score=0.0, retrieval_quality_override=1.0).as_dict(),
         }

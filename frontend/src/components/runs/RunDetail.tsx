@@ -136,7 +136,12 @@ export default function RunDetail({ conversation, messages, loading, error, acti
                   <div className="message-label-row">
                     <div className="message-label">{message.role === "user" ? "You" : "Proofline"} · {clock(message.created_at)}</div>
                     {message.role === "assistant" && message.groundedness_score !== null && message.groundedness_score !== undefined && (
-                      <TrustBadge verified={message.verified ?? false} score={message.groundedness_score} />
+                      <TrustBadge
+                        verified={message.verified ?? false}
+                        score={message.groundedness_score}
+                        confidence={message.confidence_breakdown ?? undefined}
+                        arbitration={message.arbitration ?? undefined}
+                      />
                     )}
                   </div>
                   <div className="message-bubble">

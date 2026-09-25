@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Arbitration, ConfidenceBreakdown } from "../types";
 
 /**
  * Turns groundedness_score/verified/claim_coverage -- computed by
@@ -20,11 +21,18 @@ export default function TrustBadge({
   score,
   claimCoverage,
   compact = false,
+  confidence,
+  arbitration,
 }: {
   verified: boolean;
   score: number;
   claimCoverage?: number;
   compact?: boolean;
+  /** Calibrated confidence breakdown (see evaluation/confidence.py) --
+   * optional, additive detail shown inside the existing popover; omitted
+   * entirely (no extra chrome) when not available for this turn. */
+  confidence?: ConfidenceBreakdown;
+  arbitration?: Arbitration;
 }) {
   const [open, setOpen] = useState(false);
   const scorePct = Math.round(score * 100);
@@ -63,6 +71,20 @@ export default function TrustBadge({
           <span>{scorePct}% groundedness score</span>
           {claimCoverage !== undefined && <span>{Math.round(claimCoverage * 100)}% of claims supported by a citation</span>}
           <span>{verified ? "Passed this pipeline's grounding + citation checks." : "Fell short of the grounding threshold even after a correction pass — treat it as a starting point, not a final answer."}</span>
+          {confidence !== undefined && (
+            <>
+              <span>{Math.round(confidence.overall * 100)}% calibrated confidence (retrieval quality, verifier agreement, source freshness{confidence.model_fit_quality !== 1 ? ", model fit" : ""})</span>
+              {confidence.notes.map((note) => <span key={note}>{note}</span>)}
+            </>
+          )}
+          {arbitration?.ran && (
+            <span>
+              Independent verifier check: {Math.round((1 - (arbitration.score_spread ?? 0)) * 100)}% agreement with the primary grader.
+            </span>
+          )}
+          {arbitration?.contradictions && arbitration.contradictions.length > 0 && (
+            <span>{arbitration.contradictions.length} potential contradiction{arbitration.contradictions.length > 1 ? "s" : ""} flagged between claims.</span>
+          )}
         </span>
       )}
     </span>

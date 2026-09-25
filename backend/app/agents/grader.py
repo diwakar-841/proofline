@@ -12,6 +12,7 @@ import re
 
 from app.agents.llm import call_json, last_model_call
 from app.config import settings
+from app.evidence.registry import attach_evidence_ids
 
 
 _INJECTION_HYGIENE = (
@@ -164,6 +165,10 @@ class GraderAgent:
                         "citation_indices": sorted(set(indices)),
                     }
                 )
+            # Resolve each claim's citation_indices to durable evidence_ids
+            # (see evidence/registry.py) so a claim can be verified against
+            # stable provenance, not just a position in this turn's docs list.
+            claims = attach_evidence_ids(claims, docs)
             coverage = sum(item["supported"] for item in claims) / len(claims) if claims else 0.0
             score = min(_score(result.get("score")), coverage) if claims else 0.0
             has_citations = bool(re.search(r"\[\d+\]", answer))

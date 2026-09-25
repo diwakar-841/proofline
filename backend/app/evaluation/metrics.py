@@ -60,6 +60,26 @@ def retrieval_mrr(retrieved_sources: list[str], relevant_sources: list[str]) -> 
     return 0.0
 
 
+def evidence_coverage(claims: list[dict]) -> float:
+    """Fraction of *cited* claims (those with at least one citation index)
+    whose citations actually resolved to a durable evidence_id (see
+    evidence/registry.py's attach_evidence_ids) rather than just a
+    positional index into this turn's docs list -- the evidence-plane
+    counterpart to citation_precision_recall above. A low value means
+    claims are pointing at citations that don't resolve to anything
+    stable (an ingestion that predates evidence_ids, or a hallucinated
+    out-of-range citation index), which is exactly what a "versioned
+    evidence plane" is meant to prevent. Empty/uncited input returns 1.0,
+    matching citation_precision_recall's empty-set convention -- nothing
+    cited means nothing uncovered.
+    """
+    cited = [c for c in claims if c.get("citation_indices")]
+    if not cited:
+        return 1.0
+    resolved = [c for c in cited if c.get("evidence_ids")]
+    return len(resolved) / len(cited)
+
+
 def provider_disagreement(scores_by_provider: dict[str, float]) -> dict:
     """Given {provider_name: groundedness_score} for the *same* question
     (one score per configured LLM provider that answered it), reports how

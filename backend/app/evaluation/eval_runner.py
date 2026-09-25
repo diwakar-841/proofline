@@ -52,6 +52,7 @@ from pathlib import Path
 from app.config import settings
 from app.evaluation.metrics import (
     citation_precision_recall,
+    evidence_coverage,
     provider_disagreement,
     retrieval_hit_rate,
     retrieval_mrr,
@@ -85,6 +86,14 @@ def _run_case(case: dict) -> dict:
         "citation_recall": citation_metrics["recall"],
         "num_claims": citation_metrics["num_claims"],
         "cited_sources": cited_sources,
+        # Evidence-plane coverage (see app/evidence/registry.py and
+        # metrics.py's evidence_coverage) -- separate from citation
+        # precision/recall above: this checks whether citations resolve to
+        # a *durable* evidence_id, not whether they're judged supported.
+        "evidence_coverage": evidence_coverage(final_state.get("claims", [])),
+        "confidence": (final_state.get("confidence") or {}).get("overall"),
+        "arbitration_ran": bool((final_state.get("arbitration") or {}).get("ran")),
+        "contradictions_flagged": len((final_state.get("arbitration") or {}).get("contradictions") or []),
     }
     if relevant_sources:
         result["retrieval_hit_rate"] = retrieval_hit_rate(retrieved_sources, relevant_sources)
@@ -107,6 +116,9 @@ def _aggregate(case_results: list[dict]) -> dict:
         "mean_citation_recall": avg("citation_recall"),
         "mean_retrieval_hit_rate": avg("retrieval_hit_rate"),
         "mean_retrieval_mrr": avg("retrieval_mrr"),
+        "mean_evidence_coverage": avg("evidence_coverage"),
+        "mean_confidence": avg("confidence"),
+        "total_contradictions_flagged": sum(r.get("contradictions_flagged", 0) for r in case_results),
     }
 
 
@@ -170,6 +182,12 @@ def _check_regression(report: dict, previous: dict | None) -> list[str]:
                 f"[{provider}] mean groundedness {score:.3f} is below the floor "
                 f"{settings.eval_min_groundedness_score:.3f}"
             )
+        coverage = run_result["aggregate"].get("mean_evidence_coverage")
+        if coverage is not None and coverage < settings.eval_min_evidence_coverage:
+            problems.append(
+                f"[{provider}] mean evidence_coverage {coverage:.3f} is below the floor "
+                f"{settings.eval_min_evidence_coverage:.3f} -- citations aren't resolving to durable evidence_ids"
+            )
         if previous is None:
             continue
         previous_run = next((r for r in previous.get("runs", []) if r.get("provider") == provider), None)
@@ -179,6 +197,16 @@ def _check_regression(report: dict, previous: dict | None) -> list[str]:
         if score is not None and previous_score is not None and score < previous_score - settings.eval_regression_tolerance:
             problems.append(
                 f"[{provider}] mean groundedness regressed from {previous_score:.3f} to {score:.3f} "
+                f"(tolerance {settings.eval_regression_tolerance:.3f})"
+            )
+        previous_coverage = previous_run["aggregate"].get("mean_evidence_coverage")
+        if (
+            coverage is not None
+            and previous_coverage is not None
+            and coverage < previous_coverage - settings.eval_regression_tolerance
+        ):
+            problems.append(
+                f"[{provider}] mean evidence_coverage regressed from {previous_coverage:.3f} to {coverage:.3f} "
                 f"(tolerance {settings.eval_regression_tolerance:.3f})"
             )
     return problems

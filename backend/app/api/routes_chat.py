@@ -55,6 +55,11 @@ class ChatResponse(BaseModel):
     # graph.
     route: str = "text_rag"
     structured_sql: str | None = None
+    # Calibrated confidence breakdown (see evaluation/confidence.py) and
+    # the independent-verifier/contradiction check that feeds it (see
+    # agents/arbiter.py) -- None for routes/turns where nothing was computed.
+    confidence: dict | None = None
+    arbitration: dict | None = None
 
 
 def _check_rate_limit(request: Request) -> None:
@@ -286,6 +291,12 @@ def get_messages(
             # badge with nothing to key off of. See ChatContext.tsx's
             # hydrateConversation and ChatWindow.tsx's MODE_LABELS.
             "mode": m.mode or "knowledge_base",
+            # Persisted per turn (migration 0010) -- rows recorded before
+            # that column existed just come back None, same "no badge
+            # detail" fallback as groundedness_score/verified above.
+            "confidence": m.confidence,
+            "confidence_breakdown": m.confidence_breakdown,
+            "arbitration": m.arbitration,
             "created_at": to_utc_iso(m.created_at),
         }
         for m in msgs

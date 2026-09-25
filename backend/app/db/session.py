@@ -104,6 +104,18 @@ def init_db() -> None:
         # app/agents/orchestrator.py's record_assistant_message.
         if "mode" not in message_columns:
             connection.execute(text("ALTER TABLE messages ADD COLUMN mode VARCHAR"))
+        # Evidence plane: calibrated confidence + independent-verifier
+        # arbitration (see migrations/versions/0010_evidence_plane.py,
+        # app/evaluation/confidence.py and app/agents/arbiter.py). Same
+        # "computed every turn but never persisted" gap as the columns
+        # above -- nullable so pre-existing rows just render with no
+        # confidence detail.
+        if "confidence" not in message_columns:
+            connection.execute(text("ALTER TABLE messages ADD COLUMN confidence DOUBLE PRECISION"))
+        if "confidence_breakdown" not in message_columns:
+            connection.execute(text("ALTER TABLE messages ADD COLUMN confidence_breakdown JSON"))
+        if "arbitration" not in message_columns:
+            connection.execute(text("ALTER TABLE messages ADD COLUMN arbitration JSON"))
         # Same index as migrations/versions/0006_message_conversation_index.py --
         # `create_all` never adds an index to a table that already exists.
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_messages_conversation_id ON messages (conversation_id)"))

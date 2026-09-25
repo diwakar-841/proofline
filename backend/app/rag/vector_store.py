@@ -39,6 +39,7 @@ except ImportError:  # Optional on Termux/local-only installations.
     qmodels = None  # type: ignore[assignment]
 
 from app.config import settings
+from app.evidence.registry import stamp_vector_payload
 from app.rag.chunking import Chunk
 from app.rag.embeddings import embed_image, embed_texts
 
@@ -154,7 +155,14 @@ class VectorStore:
             os.fsync(handle.fileno())
         os.replace(temporary, self._index_path)
 
-    def add_chunks(self, chunks: list[Chunk], document_id: str) -> int:
+    def add_chunks(self, chunks: list[Chunk], document_id: str, version: int = 1) -> int:
+        """`version` is this document's ingestion attempt number (see
+        api/routes_documents.py's `doc.attempts`) -- a plain monotonic
+        counter for "which revision of this document produced this
+        evidence", threaded into every chunk's payload alongside its
+        stable evidence_id (see evidence/registry.py's docstring on why
+        those are two separate, independently-tracked things).
+        """
         points = []
         memory_records: list[dict] = []
         # One batched call for all text chunks (per-chunk calls made ingesting a
@@ -179,6 +187,11 @@ class VectorStore:
                 "modality": chunk.modality,
                 "text": chunk.text,
             }
+            # Stable evidence_id + locator + version + ingested_at -- see
+            # evidence/registry.py. `position` (this chunk's ordinal index
+            # within THIS call) is only the locator's last-resort fallback;
+            # page/chunk_index in `chunk.metadata` are preferred when present.
+            stamp_vector_payload(payload, document_id=document_id, position=position, version=version)
             record = {"id": point_id, "vector": vector, **payload}
             memory_records.append(record)
             if self.client is not None:

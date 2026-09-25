@@ -178,6 +178,11 @@ class OrchestratorAgent:
                 "modality": d.get("modality"),
                 "page": d.get("page"),
                 "score": d.get("rerank_score", d.get("score")),
+                # Stable provenance (see evidence/registry.py's
+                # stamp_vector_payload) -- lets a citation be resolved back
+                # to durable evidence, not just "the 2nd doc this turn".
+                "evidence_id": d.get("evidence_id"),
+                "version": d.get("version"),
             }
             for i, d in enumerate(used_docs)
         ]
@@ -196,6 +201,7 @@ class OrchestratorAgent:
             and final_state["relevant"]
             and final_state["groundedness_score"] >= settings.min_groundedness_score
         )
+        confidence_breakdown = final_state.get("confidence") or {}
         message = Message(
             conversation_id=conversation_id,
             role="assistant",
@@ -206,6 +212,14 @@ class OrchestratorAgent:
             groundedness_score=final_state["groundedness_score"],
             verified=verified,
             mode=mode,
+            # Calibrated confidence (evaluation/confidence.py) and the
+            # independent-verifier/contradiction check that fed it (see
+            # agents/arbiter.py) -- persisted the same way groundedness_score
+            # and claims already are, so a reloaded conversation doesn't lose
+            # them (see migrations/versions/0010_evidence_plane.py).
+            confidence=confidence_breakdown.get("overall"),
+            confidence_breakdown=confidence_breakdown or None,
+            arbitration=final_state.get("arbitration"),
         )
         db.add(message)
         db.commit()
@@ -295,4 +309,6 @@ class OrchestratorAgent:
             "route": route_of(final_state, mode),
             "structured_sql": final_state.get("structured_sql"),
             "predicted_outcome": final_state.get("predicted_outcome"),
+            "confidence": final_state.get("confidence"),
+            "arbitration": final_state.get("arbitration"),
         }

@@ -176,6 +176,18 @@ class Message(Base):
     # just fall back to "knowledge_base" (see routes_chat.py's
     # get_messages) instead of erroring.
     mode = Column(String, nullable=True)
+    # Calibrated confidence (see evaluation/confidence.py) and the
+    # independent-verifier/contradiction check that feeds it (see
+    # agents/arbiter.py) -- like `claims`/`groundedness_score` above, both
+    # were always computed and sent live over the websocket/REST "final"
+    # payload but, before this, never written to the row, so a reloaded
+    # conversation lost them. `confidence` mirrors `groundedness_score`
+    # (a quick-filter/sort scalar); `confidence_breakdown` mirrors `claims`
+    # (the full per-component detail). Nullable/defaulted so rows recorded
+    # before this column existed just render with no confidence detail.
+    confidence = Column(Float, nullable=True)
+    confidence_breakdown = Column(JSON, nullable=True)
+    arbitration = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
     conversation = relationship("Conversation", back_populates="messages")

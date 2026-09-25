@@ -391,6 +391,8 @@ async def chat_ws(websocket: WebSocket):
                             "route": "general",
                             "structured_sql": None,
                             "predicted_outcome": None,
+                            "confidence": final_state.get("confidence"),
+                            "arbitration": final_state.get("arbitration"),
                             "degraded": any(item.get("provider") == "local" for item in final_state.get("model_calls", [])),
                         })
                         continue
@@ -502,6 +504,8 @@ async def chat_ws(websocket: WebSocket):
                                 "trace": [],
                                 "cache_hit": False,
                                 "memory_context": memory_context,
+                                "arbitration": {},
+                                "confidence": {},
                             }
                             final_state = await _run_streamed(websocket, _run_graph_streaming, graph, initial_state)
                             if final_state is None:
@@ -533,6 +537,8 @@ async def chat_ws(websocket: WebSocket):
                         "route": route_of(final_state, mode),
                         "structured_sql": final_state.get("structured_sql"),
                         "predicted_outcome": final_state.get("predicted_outcome"),
+                        "confidence": final_state.get("confidence"),
+                        "arbitration": final_state.get("arbitration"),
                         "degraded": any(item.get("provider") == "local" for item in final_state.get("model_calls", [])),
                     })
                 except WebSocketDisconnect:

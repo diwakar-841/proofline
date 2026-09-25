@@ -174,6 +174,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           // vanished the moment that same turn was reloaded from history
           // or the page was refreshed. See types.ts's Message.mode.
           mode: message.mode ?? undefined,
+          confidence: message.confidence_breakdown ?? undefined,
+          arbitration: message.arbitration ?? undefined,
         })));
         setActiveConversationId(id);
         writeStoredConversationId(id);
@@ -333,6 +335,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             modelCalls: data.model_calls,
             claims: data.claims,
             mode: data.mode,
+            confidence: data.confidence,
+            arbitration: data.arbitration,
             // Same steps carried in the "final" payload's `trace` field,
             // which a hydrated turn gets from the stored
             // `correction_trace` column (see hydrateConversation above).

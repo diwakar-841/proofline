@@ -34,11 +34,14 @@ from __future__ import annotations
 
 import re
 
+from app.agents import arbiter
 from app.agents.grader import GraderAgent
 from app.agents.llm import LLMUnavailable, call_json, last_model_call
 from app.agents.writer import GENERATOR_UNAVAILABLE_MESSAGE as WRITER_UNAVAILABLE_MESSAGE
 from app.agents.writer import WriterAgent
 from app.config import settings
+from app.evaluation.confidence import calibrate
+from app.evidence.registry import attach_evidence_ids, evidence_id_for_model
 from app.memory import prompt_with_memory
 from app.rag.model_store import (
     ModelTrainingError,
@@ -411,6 +414,7 @@ class PredictAgent:
 
         if self._writer_failed(answer, gen_calls):
             answer, grade = self._template_answer(model, explanation, passages, input_values, doc)
+            grade["claims"] = attach_evidence_ids(grade["claims"], passages)
             template_used = True
             trace.append(
                 {
@@ -447,6 +451,7 @@ class PredictAgent:
                 # give the user a plain statement built straight from them
                 # instead of an unverified paragraph or an outage message.
                 answer, grade = self._template_answer(model, explanation, passages, input_values, doc)
+                grade["claims"] = attach_evidence_ids(grade["claims"], passages)
                 template_used = True
                 trace.append(
                     {
@@ -457,12 +462,45 @@ class PredictAgent:
 
         verified = grade["grounded"] and grade["relevant"] and grade["score"] >= settings.min_groundedness_score
         citations = [
-            {"index": i + 1, "source": p["source"], "modality": "model_evidence", "score": 1.0}
+            {"index": i + 1, "source": p["source"], "modality": "model_evidence", "score": 1.0, "evidence_id": p.get("evidence_id")}
             for i, p in enumerate(passages)
         ]
-        confidence = explanation.probability
-        if confidence is not None and explanation.prediction != model.positive_class:
-            confidence = 1.0 - confidence
+        outcome_confidence = explanation.probability
+        if outcome_confidence is not None and explanation.prediction != model.positive_class:
+            outcome_confidence = 1.0 - outcome_confidence
+
+        # How much the underlying model's fit itself deserves trust,
+        # independent of whether the narrative explaining it was verified --
+        # see evaluation/confidence.py's calibrate() docstring on
+        # `model_fit_quality`. Regression (r2) is used directly (clamped:
+        # r2 can go negative for a poor fit); classification is normalized
+        # as the model's improvement over a naive majority-class baseline,
+        # so "80% accurate" reads as weak evidence when 80% of rows already
+        # share the majority class, not as a flat 0.8.
+        if model.kind == "regression":
+            model_fit_quality = max(0.0, min(1.0, model.metric_value))
+        elif model.baseline_accuracy is not None:
+            headroom = max(1e-6, 1.0 - model.baseline_accuracy)
+            model_fit_quality = max(0.0, min(1.0, (model.metric_value - model.baseline_accuracy) / headroom))
+        else:
+            model_fit_quality = max(0.0, min(1.0, model.metric_value))
+
+        if template_used:
+            # No LLM narrative was verified against -- nothing for a second,
+            # independently-routed verifier to check either.
+            arbitration = {"ran": False, "reason": "template answer has no LLM grading pass to arbitrate", "contradictions": []}
+        else:
+            primary_role = "validator" if grade.get("validator") == "validator-router" else "critic"
+            arbitration, arb_calls = arbiter.arbitrate(query, passages, answer, grade, primary_role)
+            model_calls += arb_calls
+
+        confidence_breakdown = calibrate(
+            cited_docs=None,
+            groundedness_score=grade["score"],
+            arbitration=arbitration,
+            model_fit_quality=model_fit_quality,
+            retrieval_quality_override=1.0,
+        ).as_dict()
 
         return {
             "answer": answer,
@@ -478,6 +516,8 @@ class PredictAgent:
             "model_calls": model_calls,
             "correction_count": correction_count,
             "cache_hit": False,
+            "arbitration": arbitration,
+            "confidence": confidence_breakdown,
             "predicted_outcome": {
                 "target_column": target_column,
                 "value": explanation.prediction,
@@ -485,7 +525,7 @@ class PredictAgent:
                 # probability of the value actually predicted
                 "probability": explanation.probability,
                 "positive_class": model.positive_class,
-                "confidence": confidence,
+                "confidence": outcome_confidence,
                 "model_kind": model.kind,
                 "model_metric": {"name": model.metric_name, "value": round(model.metric_value, 4)},
                 "baseline_accuracy": None if model.baseline_accuracy is None else round(model.baseline_accuracy, 4),
@@ -539,7 +579,23 @@ class PredictAgent:
         passages: list[dict] = []
 
         def add(kind: str, text: str, feature: str | None = None) -> None:
-            passages.append({"text": text, "source": source, "modality": "model_evidence", "kind": kind, "feature": feature})
+            # A deterministic evidence_id per passage (see
+            # evidence/registry.py's evidence_id_for_model), discriminated by
+            # which part of the explanation this is (`kind`/`feature`) plus
+            # the exact input the prediction was made for -- so the same
+            # feature's contribution passage for the same input always
+            # resolves to the same evidence_id across turns.
+            evidence_id = evidence_id_for_model(
+                model.table, model.target_column, {**input_values, "kind": kind, "feature": feature or ""}
+            )
+            passages.append({
+                "text": text,
+                "source": source,
+                "modality": "model_evidence",
+                "kind": kind,
+                "feature": feature,
+                "evidence_id": evidence_id,
+            })
 
         if explanation.probability is not None:
             p_pos = explanation.probability
@@ -719,4 +775,6 @@ class PredictAgent:
             "model_calls": model_calls,
             "correction_count": 0,
             "cache_hit": False,
+            "arbitration": {"ran": False, "reason": "no verified result to arbitrate", "contradictions": []},
+            "confidence": calibrate(cited_docs=None, groundedness_score=0.0, retrieval_quality_override=1.0).as_dict(),
         }
