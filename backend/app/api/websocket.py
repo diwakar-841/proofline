@@ -33,7 +33,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
 from app.graph.pipeline import build_graph, lookup_cached_answer, run_hybrid, store_cached_answer
 from app.config import settings
-from app.api.auth import websocket_authorized, websocket_user
+from app.api.auth import _WS_AUTH_SUBPROTOCOL, websocket_authorized, websocket_user
 from app.api.rate_limit import client_identifier, get_chat_rate_limiter
 from app.db.session import SessionLocal
 from app.db.models import Document
@@ -248,7 +248,17 @@ async def chat_ws(websocket: WebSocket):
     if not websocket_authorized(websocket):
         await websocket.close(code=1008, reason="authentication required")
         return
-    await websocket.accept()
+    # Select only the fixed protocol marker. Credential-bearing subprotocols
+    # are read from the request by app.api.auth but are never echoed back in
+    # the handshake response.
+    scope = getattr(websocket, "scope", {})
+    offered_protocols = scope.get("subprotocols", []) if isinstance(scope, dict) else []
+    if _WS_AUTH_SUBPROTOCOL in offered_protocols:
+        await websocket.accept(subprotocol=_WS_AUTH_SUBPROTOCOL)
+    else:
+        # Keep compatibility with lightweight ASGI test doubles and older
+        # clients that do not offer the new marker.
+        await websocket.accept()
     graph = _get_graph()
     # The REST endpoint and this socket share one rate limiter keyed by client
     # IP, so a client can't dodge the REST throttle just by switching

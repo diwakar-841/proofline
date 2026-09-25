@@ -59,6 +59,7 @@ def init_db() -> None:
     columns = {column["name"] for column in inspector.get_columns("documents")}
     conversation_columns = {column["name"] for column in inspector.get_columns("conversations")}
     message_columns = {column["name"] for column in inspector.get_columns("messages")}
+    user_columns = {column["name"] for column in inspector.get_columns("users")}
     with engine.begin() as connection:
         if "content_hash" not in columns:
             connection.execute(text("ALTER TABLE documents ADD COLUMN content_hash VARCHAR(64) NOT NULL DEFAULT ''"))
@@ -106,3 +107,19 @@ def init_db() -> None:
         # Same index as migrations/versions/0006_message_conversation_index.py --
         # `create_all` never adds an index to a table that already exists.
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_messages_conversation_id ON messages (conversation_id)"))
+        # Session revocation (see app/db/models.py's User.token_version and
+        # migrations/versions/0009_session_revocation_and_ingestion_state.py).
+        if "token_version" not in user_columns:
+            connection.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
+        # Durable ingestion state (see app/db/models.py's Document.status and
+        # app/api/routes_documents.py). Existing rows predate this column and
+        # were, by definition, already fully ingested -- default them to
+        # "completed" rather than leaving them stuck out of list_documents.
+        if "status" not in columns:
+            connection.execute(text("ALTER TABLE documents ADD COLUMN status VARCHAR NOT NULL DEFAULT 'completed'"))
+        if "error_message" not in columns:
+            connection.execute(text("ALTER TABLE documents ADD COLUMN error_message TEXT"))
+        if "attempts" not in columns:
+            connection.execute(text("ALTER TABLE documents ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"))
+        if "updated_at" not in columns:
+            connection.execute(text("ALTER TABLE documents ADD COLUMN updated_at TIMESTAMP"))

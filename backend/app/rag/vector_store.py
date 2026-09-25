@@ -464,6 +464,42 @@ class VectorStore:
             "vectorized_search": np is not None if self.client is None else None,
         }
 
+    def list_document_ids(self, limit: int = 50_000) -> set[str]:
+        """Distinct document_id values currently present in the store.
+
+        Used by the offline reconciliation job (see
+        scripts/reconcile_ingestion.py) to find vectors left behind by a
+        crash between a chunk write and the relational Document row that
+        should track it (or, conversely, is only reachable from a
+        Postgres row whose vectors never made it in) -- see
+        app/api/routes_documents.py's ingestion-state handling. `limit`
+        bounds the Qdrant scroll so this stays a bounded, occasional
+        maintenance scan rather than something that could run unbounded
+        against a very large collection; raise it for a one-off deep scan.
+        """
+        if self.client is not None:
+            ids: set[str] = set()
+            offset = None
+            scanned = 0
+            while scanned < limit:
+                points, offset = self.client.scroll(
+                    collection_name=settings.qdrant_collection,
+                    limit=min(256, limit - scanned),
+                    offset=offset,
+                    with_payload=["document_id"],
+                    with_vectors=False,
+                )
+                for point in points:
+                    doc_id = (point.payload or {}).get("document_id")
+                    if doc_id:
+                        ids.add(doc_id)
+                scanned += len(points)
+                if offset is None or not points:
+                    break
+            return ids
+        with self._lock:
+            return {item.get("document_id") for item in self._memory if item.get("document_id")}
+
 
 _store: VectorStore | None = None
 _store_lock = threading.Lock()

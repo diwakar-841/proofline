@@ -1,14 +1,17 @@
 [
   {
     "question": "What vector database does this project use?",
-    "ground_truth": "The project uses Qdrant as its vector database for storing text and image embeddings."
+    "ground_truth": "The project uses Qdrant as its vector database for storing text and image embeddings.",
+    "relevant_sources": []
   },
   {
     "question": "How does the system avoid hallucinating answers?",
-    "ground_truth": "A grader agent checks whether every claim in the drafted answer is grounded in the retrieved context, and the pipeline regenerates the answer or retrieves better context if it is not."
+    "ground_truth": "A grader agent checks whether every claim in the drafted answer is grounded in the retrieved context, and the pipeline regenerates the answer or retrieves better context if it is not.",
+    "relevant_sources": []
   },
   {
     "question": "How are images and text embedded in the same space?",
-    "ground_truth": "A CLIP model (clip-ViT-B-32) is used to embed both text and images into the same 512-dimensional vector space."
+    "ground_truth": "A CLIP model (clip-ViT-B-32) is used to embed both text and images into the same 512-dimensional vector space.",
+    "relevant_sources": []
   }
 ]

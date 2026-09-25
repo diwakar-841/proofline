@@ -50,6 +50,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    // Best-effort: revoke the session server-side (see POST /api/auth/logout)
+    // so the token can't be replayed after this point, not just discarded
+    // client-side. Fire-and-forget -- a network failure or an already-
+    // expired token should never block clearing the local session, which is
+    // why this has no .then()/await and swallows its own errors.
+    if (token) {
+      fetch(`${API_URL}/api/auth/logout`, { method: "POST", headers: { "X-User-Token": token } }).catch(() => {
+        // ignore -- the local session is cleared below regardless
+      });
+    }
     setToken(null);
     setUser(null);
     try {
@@ -58,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
-  }, []);
+  }, [token]);
 
   // After a successful Profile-page edit (name/username): keep the session
   // token as-is, just refresh the cached user so the top bar / drawer avatar

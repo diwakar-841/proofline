@@ -10,6 +10,7 @@ format ourselves instead of using an off-the-shelf one.
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import secrets
@@ -112,21 +113,78 @@ def verify_signed_token(token: str, expected_purpose: str) -> str | None:
         padded = payload_b64 + "=" * (-len(payload_b64) % 4)
         payload = base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8")
         subject, purpose, expires_at_str = payload.split(":", 2)
-    except (ValueError, UnicodeDecodeError):
+    except (binascii.Error, ValueError, UnicodeDecodeError):
         return None
     if purpose != expected_purpose:
         return None
-    if int(expires_at_str) < int(time.time()):
+    try:
+        expires_at = int(expires_at_str)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if expires_at < int(time.time()):
         return None
     return subject
 
 
-def create_session_token(user_id: str) -> str:
-    return create_signed_token(user_id, "session", settings.auth_session_ttl_seconds)
+def create_session_token(user_id: str, token_version: int = 0) -> str:
+    """Like create_signed_token(..., "session", ...), but also embeds the
+    User.token_version the token was issued with, so a later logout/
+    password-reset (which bumps that column) can revoke it -- see
+    app/db/models.py's User.token_version docstring. Session tokens are
+    otherwise stateless (no server-side session table), so this embedded
+    value is the only thing revocation has to check against.
+
+    A dedicated payload format (not create_signed_token's generic
+    "subject:purpose:expires_at") because create_signed_token's subject is
+    an opaque string reused for other token purposes (e.g. "set password")
+    that have no notion of a token_version -- splitting a compound
+    "subject:version" back out of that generic format would collide with
+    its own ":"-based parsing. token_version defaults to 0 so existing
+    callers that only ever cared about identifying the user (e.g. this
+    project's own tests) keep working unchanged.
+    """
+    expires_at = int(time.time()) + settings.auth_session_ttl_seconds
+    payload = f"{user_id}:{token_version}:session:{expires_at}"
+    payload_b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("utf-8").rstrip("=")
+    signature = hmac.new(_secret_key(), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload_b64}.{signature}"
 
 
-def verify_session_token(token: str) -> str | None:
-    return verify_signed_token(token, "session")
+def verify_session_token(token: str) -> tuple[str, int] | None:
+    """Returns (user_id, token_version) if the signature is valid, the
+    purpose matches, and it hasn't expired -- else None. Callers (see
+    app/api/auth.py) must additionally check the returned token_version
+    against the live User.token_version column; this function only proves
+    the token is authentic and unexpired, not that it hasn't been revoked
+    since it was issued.
+    """
+    try:
+        payload_b64, signature = token.split(".", 1)
+    except ValueError:
+        return None
+    expected_signature = hmac.new(_secret_key(), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected_signature):
+        return None
+    try:
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        payload = base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8")
+        # rsplit, not split: the token_version/purpose/expires_at fields are
+        # always the last three, plain-numeric-or-fixed-string components,
+        # so splitting from the right is safe even though user_id (a UUID)
+        # itself contains no colons today.
+        subject, token_version_str, purpose, expires_at_str = payload.rsplit(":", 3)
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+    if purpose != "session":
+        return None
+    try:
+        expires_at = int(expires_at_str)
+        token_version = int(token_version_str)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if expires_at < int(time.time()):
+        return None
+    return subject, token_version
 
 
 def create_set_password_token(user_id: str) -> str:

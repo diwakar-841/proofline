@@ -47,6 +47,20 @@ class Document(Base):
     table_name = Column(String, nullable=True)
     row_count = Column(Integer, nullable=True)
     schema_json = Column(Text, nullable=True)
+    # Durable ingestion state. A row is written with status="processing"
+    # *before* any chunking/embedding/table-creation happens (see
+    # app/api/routes_documents.py's _ingest_document_with_session), so a
+    # crash mid-upload leaves a row a reconciliation job can find instead of
+    # leaving only orphaned Qdrant vectors / SQLite tables with nothing in
+    # Postgres pointing at them. "completed" is the only status the rest of
+    # the app (search, chat, list_documents) ever sees -- see
+    # scripts/reconcile_ingestion.py for what happens to a row stuck in
+    # "processing" past ingestion_reconcile_stuck_after_seconds, and to
+    # vectors/tables with no matching row at all.
+    status = Column(String, nullable=False, default="completed")
+    error_message = Column(Text, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class User(Base):
@@ -68,6 +82,16 @@ class User(Base):
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+    # Bumped on logout and on password reset to revoke every session token
+    # already issued for this account. Session tokens are stateless HMAC-
+    # signed values with no server-side session table (see
+    # app/core/security.py's docstring) -- there's nothing to delete on
+    # logout, so instead the token embeds the token_version it was issued
+    # with, and app/api/auth.py's get_current_user/_resolve_optional_user
+    # reject any token whose embedded version no longer matches this
+    # column. This revokes *every* session for the account at once (there's
+    # no per-device session table to target one session individually).
+    token_version = Column(Integer, nullable=False, default=0)
 
 
 class AuthChallenge(Base):

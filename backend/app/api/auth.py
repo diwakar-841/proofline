@@ -15,6 +15,7 @@ required to satisfy either, both, or neither depending on the route.
 from __future__ import annotations
 
 import hmac
+from urllib.parse import unquote
 
 from fastapi import Depends, HTTPException, Request, WebSocket
 from sqlalchemy.orm import Session
@@ -23,6 +24,31 @@ from app.config import settings
 from app.core.security import verify_session_token
 from app.db.models import User
 from app.db.session import get_db
+
+
+_WS_AUTH_SUBPROTOCOL = "proofline-auth"
+_WS_API_PREFIX = "proofline-api."
+_WS_USER_PREFIX = "proofline-user."
+
+
+def _websocket_subprotocols(websocket: WebSocket) -> list[str]:
+    """Return browser-offered subprotocols without exposing credentials in URLs.
+
+    Browser WebSocket clients cannot set arbitrary request headers, so the
+    frontend sends URL-encoded credentials as additional subprotocol values
+    and offers a fixed protocol for the server to select. The selected value
+    is non-secret; credentials are never echoed in the handshake response.
+    """
+    scope = getattr(websocket, "scope", {})
+    offered = scope.get("subprotocols", []) if isinstance(scope, dict) else []
+    return [value for value in offered if isinstance(value, str)]
+
+
+def _websocket_protocol_credential(websocket: WebSocket, prefix: str) -> str:
+    for value in _websocket_subprotocols(websocket):
+        if value.startswith(prefix):
+            return unquote(value[len(prefix):])
+    return ""
 
 
 def _provided_token(headers: object) -> str:
@@ -59,7 +85,11 @@ def require_api_key(request: Request) -> None:
 def websocket_authorized(websocket: WebSocket) -> bool:
     if not settings.auth_enabled:
         return True
-    token = _provided_token(websocket.headers) or websocket.query_params.get("token", "")
+    token = (
+        _provided_token(websocket.headers)
+        or _websocket_protocol_credential(websocket, _WS_API_PREFIX)
+        or websocket.query_params.get("token", "")
+    )
     return _token_matches(token, settings.api_auth_token)
 
 
@@ -86,11 +116,17 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     ``GET /api/auth/me``. Distinct from require_api_key above: this checks a
     per-user session token, not the deployment-wide API key."""
     token = _provided_user_token(request)
-    user_id = verify_session_token(token) if token else None
-    if not user_id:
+    verified = verify_session_token(token) if token else None
+    if not verified:
         raise HTTPException(status_code=401, detail="not authenticated")
+    user_id, token_version = verified
     user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    # token_version mismatch means the account logged out or reset its
+    # password since this token was issued (see app/db/models.py's
+    # User.token_version) -- treat it the same as any other invalid token
+    # rather than a distinct error, so a revoked token can't be
+    # distinguished from a malformed one by response shape.
+    if user is None or not user.is_active or user.token_version != token_version:
         raise HTTPException(status_code=401, detail="not authenticated")
     return user
 
@@ -103,16 +139,20 @@ def _resolve_optional_user(token: str, db: Session) -> User | None:
         if settings.require_user_auth:
             raise HTTPException(status_code=401, detail="not authenticated")
         return None
-    user_id = verify_session_token(token)
-    if not user_id:
+    verified = verify_session_token(token)
+    if not verified:
         # A token was sent but doesn't verify: treat as a real auth
         # failure rather than silently falling back to the anonymous/
         # shared workspace, which would let a client with an expired or
         # tampered token quietly land in a different data scope than the
         # one it thought it was authenticating into.
         raise HTTPException(status_code=401, detail="not authenticated")
+    user_id, token_version = verified
     user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    # See get_current_user's matching comment: a revoked (logged-out /
+    # password-reset-since-issued) token fails the same way an invalid one
+    # does, never falling back to anonymous.
+    if user is None or not user.is_active or user.token_version != token_version:
         raise HTTPException(status_code=401, detail="not authenticated")
     return user
 
@@ -147,5 +187,8 @@ def websocket_user(websocket: WebSocket, db: Session) -> User | None:
     initial upgrade request."""
     token = _provided_user_token(websocket)
     if not token:
-        token = websocket.query_params.get("user_token", "")
+        token = (
+            _websocket_protocol_credential(websocket, _WS_USER_PREFIX)
+            or websocket.query_params.get("user_token", "")
+        )
     return _resolve_optional_user(token.strip(), db)

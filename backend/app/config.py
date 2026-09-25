@@ -124,6 +124,17 @@ class Settings(BaseSettings):
     # upload (a 20 MB PDF can hold thousands of pages).
     max_pdf_pages: int = 500
 
+    # --- Ingestion durability / reconciliation ---
+    # A Document row is written with status="processing" before any
+    # chunking/embedding/table-creation happens (see
+    # app/api/routes_documents.py), so a crash mid-upload leaves a
+    # detectable row instead of only orphaned Qdrant vectors / SQLite
+    # tables. scripts/reconcile_ingestion.py treats a row still
+    # "processing" past this many seconds as abandoned by a crashed
+    # worker and cleans it up. Comfortably above max_pdf_pages/
+    # max_upload_bytes' realistic worst-case processing time.
+    ingestion_reconcile_stuck_after_seconds: int = 1800
+
     # --- Structured (tabular) data ---
     # CSV uploads are parsed into real SQLite tables (see
     # rag/structured_store.py) instead of being chunked as prose, so
@@ -264,6 +275,21 @@ class Settings(BaseSettings):
     smtp_from_email: str = "no-reply@proofline.local"
     smtp_use_tls: bool = True
 
+    # --- Evaluation regression gate (app/evaluation/eval_runner.py) ---
+    # Separate from min_groundedness_score above: that value gates what the
+    # *live pipeline* accepts as a good-enough single answer at request
+    # time; these gate the *aggregate* offline eval run used as a
+    # regression check after a prompt/chunking/model change (see the
+    # "evaluation depth" gap this closes). A deliberately lower floor than
+    # min_groundedness_score is reasonable: the eval set is intentionally
+    # adversarial/broad, so a mean at or above the live per-answer bar
+    # isn't expected.
+    eval_min_groundedness_score: float = 0.6
+    # A drop of more than this between the previous persisted run
+    # (app/evaluation/results/latest.json) and the current one fails
+    # `eval_runner.py --gate`.
+    eval_regression_tolerance: float = 0.05
+
     @property
     def origins(self) -> list[str]:
         return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
@@ -298,6 +324,7 @@ class Settings(BaseSettings):
         "llm_max_attempts",
         "llm_circuit_breaker_failures",
         "llm_circuit_breaker_seconds",
+        "ingestion_reconcile_stuck_after_seconds",
     )
     @classmethod
     def positive_ints(cls, value: int) -> int:
@@ -343,6 +370,12 @@ class Settings(BaseSettings):
             problems.append(
                 "API_AUTH_TOKEN is not set. A production deployment must not "
                 "accept unauthenticated write/query requests -- set a token."
+            )
+        if not self.require_user_auth:
+            problems.append(
+                "REQUIRE_USER_AUTH is false. A production deployment must not "
+                "use the shared anonymous workspace -- set REQUIRE_USER_AUTH=true "
+                "to enforce tenant-isolated user sessions."
             )
         default_db_marker = "postgresql+pg8000://postgres:postgres@127.0.0.1"
         if self.database_url.startswith(default_db_marker):

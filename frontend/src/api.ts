@@ -31,13 +31,21 @@ export function authHeaders(): Record<string, string> {
 
 /** Built at connect time (not module load) so it always carries the current session token. */
 export function websocketUrl(): string {
-  const base = API_URL.replace(/^http/, "ws") + "/ws/chat";
-  const params = new URLSearchParams();
-  if (API_TOKEN) params.set("token", API_TOKEN);
+  return API_URL.replace(/^http/, "ws") + "/ws/chat";
+}
+
+/**
+ * Browser WebSockets cannot set arbitrary headers. Send credentials as
+ * URL-encoded subprotocol values instead of query parameters, which can leak
+ * through access logs and browser history. The server selects only the fixed
+ * `proofline-auth` marker, so secrets are not echoed in the handshake response.
+ */
+export function websocketProtocols(): string[] {
+  const protocols = ["proofline-auth"];
+  if (API_TOKEN) protocols.push(`proofline-api.${encodeURIComponent(API_TOKEN)}`);
   const userToken = storedUserToken();
-  if (userToken) params.set("user_token", userToken);
-  const query = params.toString();
-  return query ? `${base}?${query}` : base;
+  if (userToken) protocols.push(`proofline-user.${encodeURIComponent(userToken)}`);
+  return protocols;
 }
 
 /** Tells the app the session is no longer valid (expired or revoked). */

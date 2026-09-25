@@ -420,7 +420,7 @@ def set_password(payload: SetPasswordRequest, request: Request, db: Session = De
     user.updated_at = utcnow()
     db.commit()
 
-    token = create_session_token(user.id)
+    token = create_session_token(user.id, user.token_version)
     return {"token": token, "user": _public_user(user)}
 
 
@@ -447,8 +447,28 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     if usable_hash is None or not password_ok:
         raise invalid
 
-    token = create_session_token(user.id)
+    token = create_session_token(user.id, user.token_version)
     return {"token": token, "user": _public_user(user)}
+
+
+@router.post("/logout")
+def logout(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Revoke every session token already issued for this account.
+
+    Session tokens are stateless (HMAC-signed, no server-side session
+    table -- see app/core/security.py's docstring), so there is no session
+    row to delete. Instead this bumps User.token_version, which every
+    token embeds a copy of at issue time (see create_session_token);
+    app/api/auth.py's get_current_user/_resolve_optional_user reject any
+    token whose embedded version no longer matches the live column. This
+    is necessarily a logout-everywhere: without a per-device session table
+    there is no way to revoke a single device's token without revoking
+    every other still-valid one too.
+    """
+    user.token_version += 1
+    user.updated_at = utcnow()
+    db.commit()
+    return {"message": "Logged out."}
 
 
 @router.get("/me")
@@ -541,6 +561,13 @@ def reset_password(payload: ResetPasswordRequest, request: Request, db: Session 
 
     user.password_hash = hash_password(payload.password)
     user.updated_at = utcnow()
+    # A password reset is exactly the moment a session token might be
+    # compromised (e.g. the reset was triggered because the account was
+    # taken over) -- revoke every session issued before this point, the
+    # same way logout() does, rather than leaving an attacker's existing
+    # session token valid after the password that would otherwise stop
+    # them has just been changed.
+    user.token_version += 1
     challenge.consumed_at = utcnow()
     db.commit()
     return {"message": "Password has been reset. You can now log in."}

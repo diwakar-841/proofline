@@ -19,6 +19,7 @@ def _base_production_kwargs(**overrides):
         allowed_origins="https://app.example.com",
         auth_jwt_secret="a-long-random-secret-for-tests-only-0123456789",
         smtp_host="smtp.example.com",
+        require_user_auth=True,
     )
     kwargs.update(overrides)
     return kwargs
@@ -32,6 +33,11 @@ def test_production_with_safe_config_is_allowed():
 def test_production_rejects_missing_auth_token():
     with pytest.raises(ValueError, match="API_AUTH_TOKEN"):
         _settings(**_base_production_kwargs(api_auth_token=""))
+
+
+def test_production_rejects_shared_anonymous_workspace():
+    with pytest.raises(ValueError, match="REQUIRE_USER_AUTH"):
+        _settings(**_base_production_kwargs(require_user_auth=False))
 
 
 def test_production_rejects_default_database_url():

@@ -376,6 +376,20 @@ class StructuredStore:
             ).fetchone()[0]
         return {"backend": "sqlite3", "tables": count, "db_path": str(self._db_path)}
 
+    def list_tables(self) -> set[str]:
+        """Every `doc_*` table currently in the SQLite database, regardless
+        of whether a Postgres Document row still references it. Used by
+        scripts/reconcile_ingestion.py to find tables orphaned by a crash
+        between register_csv() committing and the owning Document row
+        being written (or vice versa) -- see
+        app/api/routes_documents.py's ingestion-state handling.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'doc_%'"
+            ).fetchall()
+        return {row[0] for row in rows}
+
 
 _store: StructuredStore | None = None
 _store_lock = threading.Lock()

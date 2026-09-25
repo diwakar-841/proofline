@@ -20,9 +20,10 @@ class _FakeRequest:
 
 
 class _FakeWebSocket:
-    def __init__(self, headers=None, query_params=None):
+    def __init__(self, headers=None, query_params=None, subprotocols=None):
         self.headers = _FakeHeaders(headers or {})
         self.query_params = query_params or {}
+        self.scope = {"subprotocols": subprotocols or []}
 
 
 @pytest.fixture
@@ -78,6 +79,29 @@ def test_websocket_accepts_token_via_header(auth_enabled):
 
 def test_websocket_accepts_token_via_query_param(auth_enabled):
     assert websocket_authorized(_FakeWebSocket(query_params={"token": auth_enabled})) is True
+
+
+def test_websocket_accepts_token_via_subprotocol(auth_enabled):
+    assert websocket_authorized(
+        _FakeWebSocket(subprotocols=["proofline-auth", f"proofline-api.{auth_enabled}"])
+    ) is True
+
+
+def test_websocket_user_token_is_read_from_subprotocol(monkeypatch):
+    from app.api.auth import _resolve_optional_user, websocket_user
+
+    captured = []
+
+    def resolve(token, db):
+        captured.append(token)
+        return None
+
+    monkeypatch.setattr("app.api.auth._resolve_optional_user", resolve)
+    websocket_user(
+        _FakeWebSocket(subprotocols=["proofline-auth", "proofline-user.session-token"]),
+        None,
+    )
+    assert captured == ["session-token"]
 
 
 def test_websocket_rejects_wrong_query_param_token(auth_enabled):

@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { ChatMode, Conversation, Message, Turn, WsEvent } from "../types";
-import { apiGet, apiSend, websocketUrl } from "../api";
+import { apiGet, apiSend, websocketProtocols, websocketUrl } from "../api";
 import { useAuth } from "./AuthContext";
 
 const ACTIVE_CONVERSATION_KEY = "proofline.active_conversation_id";
@@ -251,7 +251,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       }
 
       // Built per connection: the URL carries the current session token.
-      const ws = new WebSocket(websocketUrl());
+      const ws = new WebSocket(websocketUrl(), websocketProtocols());
       let settled = false;
       ws.onopen = () => { settled = true; wsRef.current = ws; resolve(ws); };
       ws.onerror = () => {
