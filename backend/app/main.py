@@ -22,6 +22,7 @@ from app.agents.llm import model_status
 from app.rag.embeddings import embed_text
 from app.rag.reranker import rerank
 from app.rag.vector_store import get_vector_store
+from app.agents.grader import grading_cache_stats
 from app.graph.pipeline import cache_stats
 from app.observability.metrics import observe_http_request, render_metrics
 
@@ -221,5 +222,6 @@ def system_status():
         },
         "security": {"api_auth_enabled": settings.auth_enabled},
         "cache": cache_stats(),
+        "grading_cache": grading_cache_stats(),
         "rate_limit": {"backend": settings.rate_limit_backend, "per_minute": settings.rate_limit_per_minute},
     }

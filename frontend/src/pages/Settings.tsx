@@ -44,6 +44,17 @@ export default function Settings() {
           <div className="provider"><span>Groundedness threshold</span><strong>{status ? `${Math.round(status.self_correction.groundedness_threshold * 100)}%` : "—"}</strong></div>
           <div className="provider"><span>Vector backend</span><strong>{status?.vector_store.backend ?? "—"}</strong></div>
         </div>
+        <div className="panel info-card">
+          <h3>Caching</h3>
+          <div className="provider">
+            <span>Answer cache</span>
+            <strong>{status?.cache?.enabled ? `${Math.round((status.cache.hit_rate ?? 0) * 100)}% hit rate · ${status.cache.entries ?? 0} cached` : status ? "disabled" : "—"}</strong>
+          </div>
+          <div className="provider">
+            <span>Grading cache</span>
+            <strong>{status?.grading_cache?.enabled ? `${Math.round((status.grading_cache.hit_rate ?? 0) * 100)}% hit rate · ${status.grading_cache.entries ?? 0} cached` : status ? "disabled" : "—"}</strong>
+          </div>
+        </div>
       </div>
     </div>
   );

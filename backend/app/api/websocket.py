@@ -37,7 +37,7 @@ from app.api.auth import _WS_AUTH_SUBPROTOCOL, websocket_authorized, websocket_u
 from app.api.rate_limit import client_identifier, get_chat_rate_limiter
 from app.db.session import SessionLocal
 from app.db.models import Document
-from app.agents.orchestrator import OrchestratorAgent, normalize_mode, route_of
+from app.agents.orchestrator import ConversationGone, OrchestratorAgent, normalize_mode, route_of
 from app.agents.llm import reset_token_sink, set_token_sink
 from app.memory import build_conversation_memory, contextualize_query
 
@@ -330,11 +330,21 @@ async def chat_ws(websocket: WebSocket):
                     conversation_id = orchestrator.get_or_create_conversation(
                         conversation_id, query, db, user_id=owner_id
                     )
+                    memory_context = build_conversation_memory(conversation_id, db)
+                    # ConversationGone (a ValueError subclass -- see
+                    # agents/orchestrator.py) is the same "conversation not
+                    # found" case get_or_create_conversation just raised
+                    # plain ValueError for above, just caught a moment
+                    # later: the conversation existed when this line
+                    # started but was deleted by some other request in the
+                    # instant before this commit. Handling both here, the
+                    # same way, means a stale/deleted conversation_id is
+                    # never a surprise to the client regardless of exactly
+                    # which line noticed it was gone.
+                    orchestrator.record_user_message(conversation_id, query, db)
                 except ValueError as exc:
                     await websocket.send_json({"type": "error", "message": str(exc)})
                     continue
-                memory_context = build_conversation_memory(conversation_id, db)
-                orchestrator.record_user_message(conversation_id, query, db)
                 # Tell the client which conversation this turn (and any
                 # newly-created conversation id) belongs to right away, so a
                 # page reload mid-answer still resumes the right thread.
@@ -543,6 +553,26 @@ async def chat_ws(websocket: WebSocket):
                     })
                 except WebSocketDisconnect:
                     raise
+                except ConversationGone as exc:
+                    # The pipeline work above (an LLM call, possibly several
+                    # retries, a self-correction loop, model fitting) ran to
+                    # completion, but the conversation it was answering was
+                    # deleted -- from some other tab, device, or session --
+                    # while that work was in flight, so record_assistant_message
+                    # couldn't save the result (see agents/orchestrator.py's
+                    # ConversationGone). That's an honest, specific thing to
+                    # tell the client -- "you can try again" would be
+                    # misleading, since retrying with this same conversation_id
+                    # will just hit the same "conversation not found" the
+                    # get_or_create_conversation branch above already reports
+                    # plainly. Logged at info in record_assistant_message
+                    # itself, not here -- this is an expected race, not a
+                    # server error worth an exception-level log entry.
+                    await websocket.send_json({
+                        "type": "error",
+                        "code": "conversation_gone",
+                        "message": str(exc),
+                    })
                 except Exception:
                     # A single failed turn (a rate-limited provider, a transient
                     # vector-store error, an unexpected node exception, etc.)

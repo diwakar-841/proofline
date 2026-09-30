@@ -2,8 +2,21 @@
 self-correction *logic* is tested without hitting the real Anthropic API."""
 from unittest.mock import patch
 
+from app.agents import grader as grader_module
 from app.agents.grader import GraderAgent
 from app.agents.writer import WriterAgent
+
+
+def setup_function(_):
+    # grade_documents() is backed by a module-level exact-match cache (see
+    # agents/grader.py's `_grade_cache`), shared by every GraderAgent
+    # instance and every test in this file -- same reasoning as
+    # test_pipeline_cache.py's setup_function for the answer cache. Without
+    # clearing it, a test that grades the same (query, passage text) pair
+    # another test already graded would get a cache hit instead of
+    # exercising its own `call_json` mock.
+    if grader_module._grade_cache is not None:
+        grader_module._grade_cache.clear()
 
 
 def test_grade_documents_marks_relevant_and_irrelevant():

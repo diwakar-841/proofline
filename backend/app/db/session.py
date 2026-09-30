@@ -116,6 +116,13 @@ def init_db() -> None:
             connection.execute(text("ALTER TABLE messages ADD COLUMN confidence_breakdown JSON"))
         if "arbitration" not in message_columns:
             connection.execute(text("ALTER TABLE messages ADD COLUMN arbitration JSON"))
+        # Predictive-modeling verdict (see
+        # migrations/versions/0011_message_predicted_outcome.py and
+        # app/agents/predict_agent.py). Same "computed every turn but never
+        # persisted" gap as the columns above -- nullable so pre-existing
+        # rows, and every non-predictive turn, just have nothing here.
+        if "predicted_outcome" not in message_columns:
+            connection.execute(text("ALTER TABLE messages ADD COLUMN predicted_outcome JSON"))
         # Same index as migrations/versions/0006_message_conversation_index.py --
         # `create_all` never adds an index to a table that already exists.
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_messages_conversation_id ON messages (conversation_id)"))

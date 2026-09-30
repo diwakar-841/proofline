@@ -188,6 +188,19 @@ class Message(Base):
     confidence = Column(Float, nullable=True)
     confidence_breakdown = Column(JSON, nullable=True)
     arbitration = Column(JSON, nullable=True)
+    # The predictive-modeling path's structured verdict (see
+    # agents/predict_agent.py's PredictAgent.run: target_column, predicted
+    # value/probability, per-feature drivers, training-row count, model
+    # metric, etc.) -- same "computed every turn but never persisted" gap
+    # as claims/groundedness_score/mode/confidence above: it was always
+    # built and sent live over the REST/websocket "final" payload, but
+    # OrchestratorAgent.record_assistant_message never wrote it to the row,
+    # so a reloaded conversation silently lost the structured breakdown for
+    # every past prediction turn (the prose answer remained, but the
+    # numbers behind the frontend's prediction card did not). Nullable so
+    # rows recorded before this column existed, and every non-predictive
+    # turn, just have nothing here instead of a fabricated value.
+    predicted_outcome = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
     conversation = relationship("Conversation", back_populates="messages")

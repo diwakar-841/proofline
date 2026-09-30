@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
 import re
 import threading
 import time
@@ -13,6 +14,22 @@ import httpx
 
 from app.config import settings
 from app.observability.metrics import observe_llm_call
+
+# Every agent that calls into this router (general.py, writer.py,
+# structured_query.py, predict_agent.py, retriever.py, grader.py,
+# arbiter.py) catches LLMUnavailable/LLMProviderError and fails closed --
+# a degraded canned answer or an empty fallback -- without importing
+# `logging` or logging anything itself (by design: none of them should
+# know or care whether a failure is worth an operator's attention, only
+# whether *this turn* can proceed). That leaves this module the one place
+# that sees every attempt against every provider, so it's also the one
+# place that can log *why* a turn ended up degraded. Before this, a
+# provider outage was completely invisible in the application log -- the
+# only trace of it was the user-facing "AI provider is temporarily
+# unavailable" text, with the actual reason (rate limit, bad model name,
+# expired key, timeout, ...) discarded the moment LLMUnavailable's caller
+# caught it.
+logger = logging.getLogger(__name__)
 
 
 class LLMUnavailable(RuntimeError):
@@ -154,6 +171,7 @@ class ModelRouter:
             circuit = self._circuit_for(provider, role)
             if not circuit.allow():
                 reasons.append(f"{provider}: {circuit.status()}")
+                logger.info("LLM call skipped role=%s provider=%s: %s", role, provider, circuit.status())
                 continue
             for attempt in range(settings.llm_max_attempts):
                 started = time.perf_counter()
@@ -175,6 +193,17 @@ class ModelRouter:
                         circuit.failure(reason)
                     last_error = exc
                     reasons.append(f"{provider}: {reason}")
+                    # This is the only place the *actual* provider error
+                    # (rate limit, bad model name, expired key, timeout,
+                    # malformed request, ...) is ever recorded anywhere --
+                    # every caller of ModelRouter.call() catches
+                    # LLMUnavailable/LLMProviderError and replaces it with a
+                    # generic degraded answer, so without this log line the
+                    # real reason is gone the moment this except block ends.
+                    logger.warning(
+                        "LLM call failed role=%s provider=%s attempt=%d/%d retryable=%s: %s",
+                        role, provider, attempt + 1, settings.llm_max_attempts, retryable, reason,
+                    )
                     if retryable and attempt + 1 < settings.llm_max_attempts:
                         time.sleep(min(2 ** attempt, 4))
                     if not retryable or not circuit.allow():
@@ -183,6 +212,10 @@ class ModelRouter:
         # every answer into a 500. Explicit provider selection remains strict
         # so misconfiguration is visible in staging/production.
         if "local" in self._providers(role) or settings.llm_provider == "auto":
+            logger.warning(
+                "LLM role=%s falling back to local degraded mode after every configured provider failed: %s",
+                role, "; ".join(reasons) or "no reasons recorded",
+            )
             return ModelCall(
                 text=_local_response(system, user, json_mode=json_mode),
                 provider="local",
@@ -190,7 +223,9 @@ class ModelRouter:
                 latency_ms=0,
                 degraded=True,
             )
-        raise LLMUnavailable("; ".join(reasons) or str(last_error or "No LLM provider is configured"))
+        message = "; ".join(reasons) or str(last_error or "No LLM provider is configured")
+        logger.warning("LLM role=%s unavailable, no local fallback configured: %s", role, message)
+        raise LLMUnavailable(message)
 
     def stream(
         self, role: str, system: str, user: str, *, on_token: Callable[[str], None], max_tokens: int = 8192
@@ -215,6 +250,7 @@ class ModelRouter:
             circuit = self._circuit_for(provider, role)
             if not circuit.allow():
                 reasons.append(f"{provider}: {circuit.status()}")
+                logger.info("LLM stream skipped role=%s provider=%s: %s", role, provider, circuit.status())
                 continue
             started = time.perf_counter()
             buffer: list[str] = []
@@ -242,6 +278,13 @@ class ModelRouter:
                     circuit.failure(reason)
                 last_error = exc
                 reasons.append(f"{provider}: {reason}")
+                # Same reasoning as call() above -- this is the only record
+                # of the actual failure; stream()'s callers (WriterAgent)
+                # catch LLMUnavailable and discard it too.
+                logger.warning(
+                    "LLM stream failed role=%s provider=%s emitted_any=%s retryable=%s: %s",
+                    role, provider, emitted_any, retryable, reason,
+                )
                 if emitted_any:
                     return ModelCall(
                         text="".join(buffer),
@@ -253,11 +296,17 @@ class ModelRouter:
                 # Nothing reached the caller yet for this provider -- safe
                 # to fail over to the next one, same as call() above.
         if "local" in self._providers(role) or settings.llm_provider == "auto":
+            logger.warning(
+                "LLM role=%s falling back to local degraded streaming mode after every configured provider failed: %s",
+                role, "; ".join(reasons) or "no reasons recorded",
+            )
             text = _local_response(system, user, json_mode=False)
             for chunk in _chunk_words(text):
                 on_token(chunk)
             return ModelCall(text=text, provider="local", model="extractive-v1", latency_ms=0, degraded=True)
-        raise LLMUnavailable("; ".join(reasons) or str(last_error or "No LLM provider is configured"))
+        message = "; ".join(reasons) or str(last_error or "No LLM provider is configured")
+        logger.warning("LLM role=%s unavailable (stream), no local fallback configured: %s", role, message)
+        raise LLMUnavailable(message)
 
     def _stream_provider(
         self, provider: str, system: str, user: str, *, max_tokens: int, on_token: Callable[[str], None]

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ConfirmDialog from "../components/ConfirmDialog";
 import { DocumentSummary } from "../types";
 import { API_URL, apiGet, authHeaders, notifyIfSessionExpired, notifyIfSessionExpiredStatus, readableDetail, uploadFile } from "../api";
 
@@ -120,6 +121,12 @@ export default function KnowledgeBase() {
   // typing narrows that same list. Closing it (the X) hides everything
   // again instead of leaving a full table sitting on the page by default.
   const [searchActive, setSearchActive] = useState(false);
+  // A native window.confirm() used to gate delete here -- the only place in
+  // the app not using the styled ConfirmDialog every other delete (chats,
+  // in useConversationActions.tsx) already goes through, so removing a
+  // source looked like a different, unstyled app for one modal.
+  const [pendingRemove, setPendingRemove] = useState<DocumentSummary | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const refresh = useCallback(() => {
     apiGet<DocumentSummary[]>("/api/documents")
@@ -175,6 +182,17 @@ export default function KnowledgeBase() {
 
   function handleFilePicked(file?: File) {
     if (!file) return;
+    // Checked here too (upload() checks it again before actually sending
+    // the file): an oversized image used to only get this message *after*
+    // the user typed a caption and clicked "Index image", since the
+    // caption panel below opened first and upload() wasn't called until
+    // that click. Checking up front means an oversized file is rejected
+    // immediately, the same as it already was for every non-image file.
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setMessageIsError(true);
+      setMessage(`${file.name} is ${formatBytes(file.size)} — the limit is ${formatBytes(MAX_UPLOAD_BYTES)}.`);
+      return;
+    }
     if (file.type.startsWith("image/")) {
       // Let the user attach a caption before indexing instead of uploading
       // immediately -- without one, retrieval can only go by the filename.
@@ -185,8 +203,10 @@ export default function KnowledgeBase() {
     void upload(file);
   }
 
-  async function remove(doc: DocumentSummary) {
-    if (!window.confirm(`Remove "${doc.filename}" from the knowledge base? This can't be undone.`)) return;
+  async function confirmRemove() {
+    if (!pendingRemove) return;
+    const doc = pendingRemove;
+    setRemoving(true);
     try {
       const response = await fetch(`${API_URL}/api/documents/${doc.id}`, { method: "DELETE", headers: authHeaders() });
       if (!response.ok) {
@@ -199,6 +219,9 @@ export default function KnowledgeBase() {
     } catch (err) {
       setMessageIsError(true);
       setMessage(err instanceof Error ? err.message : "Could not remove the document.");
+    } finally {
+      setRemoving(false);
+      setPendingRemove(null);
     }
   }
 
@@ -361,7 +384,7 @@ export default function KnowledgeBase() {
                           {MODALITY_LABEL[doc.modality]} · {coverageLabel(doc)} · {formatBytes(doc.size_bytes)}
                         </span>
                       </div>
-                      <button className="ghost danger" onClick={() => void remove(doc)}>Remove</button>
+                      <button className="ghost danger" onClick={() => setPendingRemove(doc)}>Remove</button>
                     </div>
                   ))}
                 </div>
@@ -370,6 +393,20 @@ export default function KnowledgeBase() {
           </>
         )}
       </div>
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title="Remove this source?"
+        message={
+          <>
+            <strong>{pendingRemove?.filename}</strong> will be removed from the knowledge base and won't be cited in future answers. This can't be undone.
+          </>
+        }
+        confirmLabel="Remove"
+        danger
+        busy={removing}
+        onConfirm={() => void confirmRemove()}
+        onCancel={() => { if (!removing) setPendingRemove(null); }}
+      />
     </div>
   );
 }

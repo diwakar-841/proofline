@@ -183,6 +183,25 @@ class Settings(BaseSettings):
     cache_ttl_seconds: float = 900
     cache_similarity_threshold: float = 0.96
 
+    # --- Document-relevance grading cache ---
+    # Exact-match cache (app/cache/ttl_lru_cache.py's TTLLRUCache) keyed by
+    # (query, passage text): "have we already graded this exact passage
+    # against this exact question this process's lifetime?" A hit skips
+    # GraderAgent.grade_documents' per-passage LLM call entirely. This is a
+    # different, narrower cache than the semantic answer cache above (which
+    # matches *paraphrases* of a whole verified answer): the same physical
+    # chunk is graded again, byte-for-byte, whenever the retrieval-
+    # correction loop's transform_query rewrites a weak query and
+    # retrieves overlapping candidates, whenever a multi-query variant
+    # surfaces a chunk another variant already fetched under a different
+    # id, and whenever two different users ask the same or a very similarly
+    # -phrased question -- all common, not edge cases, in a shared
+    # knowledge base. TTLLRUCache existed in this codebase already but was
+    # never wired into anything; this is that wiring.
+    grading_cache_enabled: bool = True
+    grading_cache_max_entries: int = 2048
+    grading_cache_ttl_seconds: float = 900
+
     # --- Conversation memory ---
     # Reuse the already-persisted conversation rows instead of adding a
     # second memory service. Only the recent bounded tail is placed in model
@@ -326,6 +345,7 @@ class Settings(BaseSettings):
         "max_documents",
         "max_chat_body_bytes",
         "cache_max_entries",
+        "grading_cache_max_entries",
         "retrieval_max_workers",
         "grading_max_workers",
         "sql_max_attempts",
@@ -354,6 +374,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "cache_ttl_seconds",
+        "grading_cache_ttl_seconds",
         "llm_timeout_seconds",
         "qdrant_timeout_seconds",
         "sql_timeout_seconds",

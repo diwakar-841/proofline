@@ -108,7 +108,7 @@ function RenameField({ initial, onCommit, onCancel }: { initial: string; onCommi
 }
 
 export default function SideDrawer({ open, onClose }: SideDrawerProps) {
-  const { conversations, conversationsError, activeConversationId, selectConversation, newChat } = useChat();
+  const { conversations, conversationsError, activeConversationId, selectConversation, newChat, busy } = useChat();
   const actions = useConversationActions();
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
@@ -152,12 +152,17 @@ export default function SideDrawer({ open, onClose }: SideDrawerProps) {
   }, [conversations, query]);
 
   function handleNewChat() {
+    // newChat() itself no-ops while busy (see ChatContext) -- guarded here
+    // too so a click while an answer is streaming doesn't navigate away
+    // and close the drawer over a switch that didn't actually happen.
+    if (busy) return;
     newChat();
     navigate("/");
     onClose();
   }
 
   function handleSelect(id: string) {
+    if (busy) return;
     selectConversation(id);
     navigate("/");
     onClose();
@@ -168,7 +173,14 @@ export default function SideDrawer({ open, onClose }: SideDrawerProps) {
       {open && !docked && <div className="drawer-backdrop" onClick={onClose} aria-hidden="true" />}
       <aside ref={asideRef} className={open ? "drawer open" : "drawer"} aria-hidden={hidden} aria-label="Main navigation">
         <div className="drawer-header">
-          <button type="button" className="brand brand-button" onClick={handleNewChat} aria-label="Go to Proofline home">
+          <button
+            type="button"
+            className="brand brand-button"
+            onClick={handleNewChat}
+            disabled={busy}
+            aria-label="Go to Proofline home"
+            title={busy ? "Wait for the current answer to finish" : undefined}
+          >
             <div className="brand-mark">P</div>
             <div className="brand-copy"><strong>Proofline</strong><span>self-correcting RAG</span></div>
           </button>
@@ -179,7 +191,13 @@ export default function SideDrawer({ open, onClose }: SideDrawerProps) {
           </button>
         </div>
 
-        <button type="button" className="new-chat-button" onClick={handleNewChat}>
+        <button
+          type="button"
+          className="new-chat-button"
+          onClick={handleNewChat}
+          disabled={busy}
+          title={busy ? "Wait for the current answer to finish" : undefined}
+        >
           <svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
             <path d="M10 4.2V15.8M4.2 10H15.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
           </svg>
@@ -223,7 +241,13 @@ export default function SideDrawer({ open, onClose }: SideDrawerProps) {
                       />
                     ) : (
                       <>
-                        <button type="button" className="chat-row-main" onClick={() => handleSelect(conversation.id)} title={title}>
+                        <button
+                          type="button"
+                          className="chat-row-main"
+                          onClick={() => handleSelect(conversation.id)}
+                          disabled={busy && conversation.id !== activeConversationId}
+                          title={busy && conversation.id !== activeConversationId ? "Wait for the current answer to finish" : title}
+                        >
                           <span className="chat-history-title">{title}</span>
                         </button>
                         <ChatMenu

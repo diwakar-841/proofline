@@ -11,7 +11,7 @@ import { Message } from "../types";
 import { plural, relativeTime } from "../utils/format";
 
 export default function History() {
-  const { conversations, conversationsError, conversationsLoaded, refreshConversations, selectConversation } = useChat();
+  const { conversations, conversationsError, conversationsLoaded, refreshConversations, selectConversation, busy, activeConversationId } = useChat();
   const navigate = useNavigate();
   // The open run lives in the URL (?run=<id>): it can be linked to, and the
   // phone's Back button returns from a run to the list instead of leaving the page.
@@ -81,8 +81,16 @@ export default function History() {
 
   const renaming = conversations.find((c) => c.id === actions.renamingId) ?? null;
   const listLoading = !conversationsLoaded && !conversationsError;
+  // selectConversation() itself already refuses to switch while an answer is
+  // still streaming elsewhere (see ChatContext) -- this only stops "Open in
+  // chat" from navigating to "/" over a switch that silently didn't happen,
+  // which used to land the user back on whichever conversation was already
+  // active mid-stream with no explanation for why the run they clicked
+  // didn't open.
+  const openChatDisabled = busy && selected?.id !== activeConversationId;
 
   function openChat(id: string) {
+    if (busy && id !== activeConversationId) return;
     selectConversation(id);
     navigate("/");
   }
@@ -171,6 +179,7 @@ export default function History() {
               actions={actions}
               onBack={() => setParams({})}
               onOpenChat={() => openChat(selected.id)}
+              openChatDisabled={openChatDisabled}
             />
           ) : (
             <div className="runs-placeholder">

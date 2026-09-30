@@ -176,6 +176,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           mode: message.mode ?? undefined,
           confidence: message.confidence_breakdown ?? undefined,
           arbitration: message.arbitration ?? undefined,
+          // Without this, a predictive-modeling turn's structured verdict
+          // (target/value/probability/drivers) came back `undefined` on
+          // every reload -- see types.ts's Message.predicted_outcome and
+          // migrations/versions/0011_message_predicted_outcome.py.
+          predictedOutcome: message.predicted_outcome ?? undefined,
         })));
         setActiveConversationId(id);
         writeStoredConversationId(id);
@@ -191,6 +196,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   function selectConversation(id: string) {
     if (id === activeConversationId) return;
+    // `turns`/`trace`/`streaming`/`busy` are one global set of state, not
+    // scoped per conversation -- they describe whatever the socket in
+    // `wsRef` is doing right now. If a query is still in flight (`busy`),
+    // its `ws.onmessage` handler (set up in `send` below) is still live and
+    // will keep applying "step"/"token"/"final" events to `turns` no matter
+    // what those arrays get reset to here: switching away mid-answer used
+    // to make the in-flight answer to the OLD conversation's question
+    // silently get appended to the NEWLY selected conversation's turn list
+    // once it arrived (it was still correctly recorded server-side under
+    // the original conversation -- only the live view was wrong, until the
+    // next reload or re-select re-fetched the true history). Blocking the
+    // switch while busy avoids that mismatch entirely, the same way `send`
+    // already no-ops while busy instead of queuing a second in-flight
+    // request.
+    if (busy) return;
     setTurns([]);
     setTrace([]);
     setStreaming(null);
@@ -222,6 +242,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }
 
   async function deleteConversation(id: string): Promise<boolean> {
+    // Deleting the conversation a query is still in flight for would pull
+    // the rug out from under that request (its answer has nowhere valid to
+    // be recorded) -- same reasoning as the `busy` guards on
+    // selectConversation/newChat below.
+    if (id === activeConversationId && busy) return false;
     try {
       await apiSend("DELETE", `/api/chat/conversations/${id}`);
     } catch {
@@ -234,6 +259,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }
 
   function newChat() {
+    // See selectConversation's comment above -- leaving mid-answer would
+    // misdirect the in-flight response's live rendering the same way.
+    if (busy) return;
     setActiveConversationId(null);
     writeStoredConversationId(null);
     setTurns([]);
@@ -321,6 +349,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           setError(data.message);
           setStreaming(null);
           setBusy(false);
+          if (data.code === "conversation_gone") {
+            // This turn's conversation was deleted -- from some other tab,
+            // device, or session -- while the pipeline was still running
+            // for it (see types.ts's WsErrorEvent.code), so there's no
+            // conversation left to return to: the user's just-sent message
+            // lives only in this now-stale `turns` array, not in any real
+            // conversation anymore. Staying on it would leave the composer
+            // permanently stuck on a dead conversation_id (any further
+            // message would hit the exact same error). Resetting to a
+            // fresh chat is the same shape as newChat() below, inlined
+            // because newChat() itself refuses to run while busy, and
+            // setBusy(false) just above hasn't taken effect within this
+            // same synchronous handler yet.
+            setActiveConversationId(null);
+            writeStoredConversationId(null);
+            setTurns([]);
+            setTrace([]);
+            refreshConversations();
+          }
         }
         if (data.type === "final") {
           setTurns((current) => [...current, {
@@ -337,6 +384,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             mode: data.mode,
             confidence: data.confidence,
             arbitration: data.arbitration,
+            predictedOutcome: data.predicted_outcome,
             // Same steps carried in the "final" payload's `trace` field,
             // which a hydrated turn gets from the stored
             // `correction_trace` column (see hydrateConversation above).

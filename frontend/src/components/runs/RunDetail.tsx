@@ -4,13 +4,14 @@ import AnswerText from "../AnswerText";
 import CitationBadge from "../CitationBadge";
 import ChatMenu from "../ChatMenu";
 import ClaimVerificationPanel from "../ClaimVerificationPanel";
-import { ChatIcon, ChevronLeftIcon, DownloadIcon, MODALITY_LABEL, Modality, ModalityIcon } from "../Icons";
+import { ChatIcon, ChevronLeftIcon, DownloadIcon, MODALITY_LABEL, Modality, ModalityIcon, ShieldCheckIcon } from "../Icons";
 import TrustBadge from "../TrustBadge";
 import SqlDropdown from "./SqlDropdown";
 import { runStatus } from "./runStatus";
 import { ConversationActions } from "../../hooks/useConversationActions";
 import { Conversation, Message } from "../../types";
 import { clock, fullDate, percent, plural } from "../../utils/format";
+import { downloadVerificationReport, messageVerificationInput } from "../../utils/exportChat";
 
 interface RunDetailProps {
   conversation: Conversation;
@@ -20,6 +21,10 @@ interface RunDetailProps {
   actions: ConversationActions;
   onBack: () => void;
   onOpenChat: () => void;
+  /** True while a *different* conversation still has an answer streaming
+   * (see History.tsx) -- switching would be silently refused, so the
+   * button is disabled instead of looking like it did nothing. */
+  openChatDisabled?: boolean;
 }
 
 /** The distinct SQL statements one answer executed (carried on its "structured" citations). */
@@ -60,7 +65,7 @@ function summarize(messages: Message[]) {
   return { modalities, sources: [...sources.entries()], citations, corrections, verified, answers, average };
 }
 
-export default function RunDetail({ conversation, messages, loading, error, actions, onBack, onOpenChat }: RunDetailProps) {
+export default function RunDetail({ conversation, messages, loading, error, actions, onBack, onOpenChat, openChatDisabled }: RunDetailProps) {
   const summary = useMemo(() => summarize(messages), [messages]);
   const status = runStatus(conversation);
   const title = conversation.title || "New conversation";
@@ -87,7 +92,15 @@ export default function RunDetail({ conversation, messages, loading, error, acti
       </div>
 
       <div className="run-detail-actions">
-        <button type="button" className="btn btn-primary btn-sm" onClick={onOpenChat}><ChatIcon /> Open in chat</button>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          onClick={onOpenChat}
+          disabled={openChatDisabled}
+          title={openChatDisabled ? "Wait for the current answer to finish" : undefined}
+        >
+          <ChatIcon /> Open in chat
+        </button>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void actions.exportChat(conversation)}><DownloadIcon /> Export</button>
       </div>
 
@@ -154,6 +167,17 @@ export default function RunDetail({ conversation, messages, loading, error, acti
                     ) : null}
                     {message.claims?.length ? <ClaimVerificationPanel claims={message.claims} /> : null}
                   </div>
+                  {message.role === "assistant" && message.content && (
+                    <div className="message-actions">
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => downloadVerificationReport(messageVerificationInput(title, messages, message))}
+                      >
+                        <ShieldCheckIcon /> Verification report
+                      </button>
+                    </div>
+                  )}
                   {message.role === "assistant" && <SqlDropdown queries={messageSql(message)} />}
                   {message.correction_trace?.length ? (
                     <div className="run-trace"><AgentActivityPanel steps={message.correction_trace} live={false} /></div>

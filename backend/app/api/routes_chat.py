@@ -297,6 +297,11 @@ def get_messages(
             "confidence": m.confidence,
             "confidence_breakdown": m.confidence_breakdown,
             "arbitration": m.arbitration,
+            # Persisted per turn (migration 0011) -- rows recorded before
+            # that column existed, and every non-predictive turn, come back
+            # None the same way confidence/arbitration do above. See
+            # types.ts's Message.predicted_outcome.
+            "predicted_outcome": m.predicted_outcome,
             "created_at": to_utc_iso(m.created_at),
         }
         for m in msgs

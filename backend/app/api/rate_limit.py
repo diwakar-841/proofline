@@ -229,15 +229,36 @@ def get_chat_rate_limiter() -> "SlidingWindowRateLimiter | RedisSlidingWindowRat
     if _chat_limiter is None:
         from app.config import settings  # deferred so this module has zero import-time deps
 
+        if settings.rate_limit_backend == "redis" and _redis is None:
+            # RATE_LIMIT_BACKEND=redis was requested but the optional `redis`
+            # package (see requirements-redis.txt) isn't installed. This used
+            # to fall through to the else branch below with zero logging, so
+            # a multi-replica deployment that believed it had one shared
+            # rate-limit budget was silently enforcing `limit * replica_count`
+            # instead -- the exact failure mode this backend exists to avoid.
+            # Warn loudly so the misconfiguration is visible at startup
+            # rather than discovered later as "why did the limit not apply".
+            logger.warning(
+                "RATE_LIMIT_BACKEND=redis is set but the 'redis' package is not "
+                "installed; falling back to the per-process in-memory limiter. "
+                "Install requirements-redis.txt to enable a shared budget across replicas."
+            )
         if settings.rate_limit_backend == "redis" and _redis is not None:
             try:
                 client = _redis.Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=2)
                 client.ping()
                 _chat_limiter = RedisSlidingWindowRateLimiter(client, settings.rate_limit_per_minute)
-            except Exception:
+            except Exception as exc:
                 # Redis is unreachable/misconfigured right now -- fail open to
                 # the single-process limiter rather than taking the whole API
-                # down because a sidecar cache isn't up yet.
+                # down because a sidecar cache isn't up yet. Logged (unlike
+                # before) so this is diagnosable instead of a silent downgrade.
+                logger.warning(
+                    "rate limiter: could not connect to Redis at startup (%s: %s); "
+                    "using per-process fallback until it becomes reachable",
+                    type(exc).__name__,
+                    exc,
+                )
                 _chat_limiter = SlidingWindowRateLimiter(settings.rate_limit_per_minute)
         else:
             _chat_limiter = SlidingWindowRateLimiter(settings.rate_limit_per_minute)

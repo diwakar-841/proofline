@@ -1,12 +1,12 @@
 import { ChangeEvent, useEffect, useRef, useState } from "react";
 import AnswerText from "./AnswerText";
 import TrustBadge from "./TrustBadge";
-import { CloseIcon, CopyIcon, FileIcon } from "./Icons";
+import { CloseIcon, CopyIcon, FileIcon, ShieldCheckIcon } from "./Icons";
 import { useToast } from "./Toast";
 import { API_URL, authHeaders, notifyIfSessionExpired, readableDetail } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { useChat } from "../context/ChatContext";
-import { copyText } from "../utils/exportChat";
+import { copyText, downloadVerificationReport, turnVerificationInput } from "../utils/exportChat";
 import { ChatMode } from "../types";
 
 const MODE_OPTIONS: { value: ChatMode; label: string; hint: string }[] = [
@@ -22,8 +22,13 @@ const MODE_LABELS: Record<ChatMode, string> = {
 };
 
 export default function ChatWindow() {
-  const { turns, busy, error, loadingHistory, send, streaming, mode, setMode } = useChat();
+  const { turns, busy, error, loadingHistory, send, streaming, mode, setMode, conversations, activeConversationId } = useChat();
   const { user } = useAuth();
+  // Falls back to a generic label for a turn that just streamed in before
+  // the new conversation's own title (the first ~60 chars of the question,
+  // set optimistically -- see ChatContext's "meta" handler) has loaded into
+  // `conversations`, or one that was never given a real title.
+  const conversationTitle = conversations.find((c) => c.id === activeConversationId)?.title || "Proofline conversation";
   const { toast } = useToast();
   const [input, setInput] = useState("");
   const [attachment, setAttachment] = useState<string | null>(null);
@@ -168,6 +173,14 @@ export default function ChatWindow() {
                   <div className="message-actions">
                     <button type="button" className="text-button" onClick={() => void copyAnswer(turn.content)} aria-label="Copy answer">
                       <CopyIcon /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => downloadVerificationReport(turnVerificationInput(conversationTitle, turns, turn))}
+                      aria-label="Download verification report"
+                    >
+                      <ShieldCheckIcon /> Verify
                     </button>
                   </div>
                 )}

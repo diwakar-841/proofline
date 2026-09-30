@@ -15,6 +15,9 @@ CSV-backed question gets identical treatment over either channel -- the
 same "one behavior, two channels" property graph/pipeline.py's semantic
 cache already relies on.
 """
+import logging
+
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.agents.general import GeneralAgent
@@ -34,6 +37,37 @@ from app.memory import build_conversation_memory
 # raising, so a stale/older client that never sends `mode` at all keeps
 # getting exactly the behavior it always has.
 CHAT_MODES = ("general", "knowledge_base", "hybrid")
+
+logger = logging.getLogger(__name__)
+
+
+class ConversationGone(ValueError):
+    """The conversation a turn was writing to no longer exists by the time
+    that write happened -- it was deleted (via DELETE
+    /api/chat/conversations/{id}, see routes_chat.py) by some other
+    request while this turn's own pipeline work (an LLM call, a retry
+    loop, model fitting, ...) was still running. get_or_create_conversation
+    already catches an id that's missing *before* a turn starts and raises
+    plain ValueError; this is the same "conversation not found" case, just
+    caught *after* the (potentially slow) pipeline work already ran,
+    inside record_user_message/record_assistant_message's own commit --
+    hence its own subclass rather than reusing that ValueError directly,
+    so a caller that wants to tell the two apart (see api/websocket.py) can.
+    Subclassing ValueError rather than a bare Exception means the REST
+    endpoint's existing `except ValueError as exc: raise HTTPException(400,
+    ...)` in routes_chat.py already handles this correctly with no
+    changes there.
+
+    No frontend action can fully close this race: it's inherent to
+    allowing a conversation to be deleted from any tab/device/session
+    while a *different* one still has a turn in flight for it (the
+    ChatContext busy-guard in the frontend only stops the same tab from
+    deleting its own currently-streaming conversation). The pipeline work
+    that already ran (and, for a paid provider, was already billed) is
+    simply lost -- there's nowhere left to put its answer -- so the goal
+    here is just to fail cleanly and say so plainly, instead of an
+    unhandled IntegrityError.
+    """
 
 
 def normalize_mode(mode: str | None) -> str:
@@ -95,7 +129,16 @@ class OrchestratorAgent:
 
     def record_user_message(self, conversation_id: str, query: str, db: Session) -> None:
         db.add(Message(conversation_id=conversation_id, role="user", content=query))
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # Narrow window (get_or_create_conversation just confirmed this
+            # conversation exists moments ago, in the same db session) but
+            # not impossible -- see ConversationGone's docstring.
+            db.rollback()
+            raise ConversationGone(
+                "This conversation was deleted before your message could be saved."
+            ) from None
 
     def structured_documents(self, db: Session, user_id: str | None = None) -> list[dict]:
         """Currently indexed tabular uploads owned by `user_id` (or the
@@ -220,9 +263,35 @@ class OrchestratorAgent:
             confidence=confidence_breakdown.get("overall"),
             confidence_breakdown=confidence_breakdown or None,
             arbitration=final_state.get("arbitration"),
+            # Structured predictive-modeling verdict (see
+            # agents/predict_agent.py) -- persisted the same way
+            # claims/confidence/arbitration already are, so a reloaded
+            # conversation doesn't lose it (see migrations/versions/
+            # 0011_message_predicted_outcome.py). None for every route
+            # other than the predictive-modeling path.
+            predicted_outcome=final_state.get("predicted_outcome"),
         )
         db.add(message)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # The conversation existed when this turn started (see
+            # get_or_create_conversation/record_user_message above) but was
+            # deleted by some other request while the pipeline work above
+            # -- an LLM call, possibly several retries against a failing
+            # provider, a self-correction loop, model fitting -- was still
+            # running. That work (and its answer) is simply lost; there's
+            # no conversation left to attach it to. Logged at info, not as
+            # an exception/error: this is an expected outcome of allowing
+            # concurrent deletes, not a bug to alarm on, and the caller
+            # (api/routes_chat.py, api/websocket.py) reports it to the
+            # client plainly instead of the generic "pipeline could not
+            # complete this query" every other failure here gets.
+            db.rollback()
+            logger.info("assistant message dropped: conversation %s no longer exists", conversation_id)
+            raise ConversationGone(
+                "This conversation was deleted before the answer could be saved."
+            ) from None
         return citations
 
     def handle_query(

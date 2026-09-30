@@ -91,6 +91,31 @@ export interface ModelCall {
   mode?: string;
 }
 
+/** The predictive-modeling route's structured verdict (see
+ * agents/predict_agent.py's PredictAgent.run) -- undefined for every other
+ * route, and for a *degraded* prediction (the model couldn't be fit, so
+ * the turn falls back to a plain explanation with nothing here). */
+export interface PredictedOutcome {
+  target_column: string;
+  value: string | number;
+  /** Probability of `positive_class` (classification only, else null). */
+  probability: number | null;
+  positive_class: string | null;
+  /** Probability of the value actually predicted -- may differ from
+   * `probability` above when the predicted class isn't `positive_class`. */
+  confidence: number | null;
+  model_kind: "classification" | "regression";
+  model_metric: { name: string; value: number };
+  baseline_accuracy: number | null;
+  training_rows: number;
+  input_values: Record<string, unknown>;
+  assumed_features: string[];
+  unseen_categories: Record<string, unknown>;
+  ignored_columns: string[];
+  verified_explanation: boolean;
+  answer_source: "template" | "llm";
+}
+
 export interface Message {
   id: string;
   role: "user" | "assistant";
@@ -117,6 +142,9 @@ export interface Message {
   confidence?: number | null;
   confidence_breakdown?: ConfidenceBreakdown | null;
   arbitration?: Arbitration | null;
+  /** Persisted per turn (migration 0011) -- see PredictedOutcome. Null for
+   * every non-predictive turn and for rows recorded before this existed. */
+  predicted_outcome?: PredictedOutcome | null;
   created_at: string;
 }
 
@@ -180,6 +208,8 @@ export interface Turn {
    * hydrated from before these existed. */
   confidence?: ConfidenceBreakdown;
   arbitration?: Arbitration;
+  /** Present only for a predictive-modeling turn -- see PredictedOutcome. */
+  predictedOutcome?: PredictedOutcome;
 }
 
 export interface DocumentSummary {
@@ -195,6 +225,20 @@ export interface DocumentSummary {
   row_count?: number | null;
 }
 
+/** One exact-key or semantic cache's running totals -- see GET
+ * /api/system/status's "cache" (answer paraphrases) and "grading_cache"
+ * (per-passage relevance grading) fields. */
+export interface CacheSummary {
+  enabled: boolean;
+  entries?: number;
+  max_entries?: number;
+  similarity_threshold?: number;
+  hits?: number;
+  misses?: number;
+  hit_rate?: number;
+  evictions?: number;
+}
+
 export interface SystemStatus {
   service: string;
   environment: string;
@@ -208,6 +252,12 @@ export interface SystemStatus {
     multi_query_count?: number;
     claim_verification?: boolean;
   };
+  /** Semantic cache of whole verified answers, matched by paraphrase. */
+  cache?: CacheSummary;
+  /** Exact-match cache of per-passage relevance grading verdicts -- a
+   * different, narrower cache than `cache` above (see
+   * agents/grader.py's module docstring). */
+  grading_cache?: CacheSummary;
 }
 
 export interface WsStepEvent {
@@ -253,11 +303,19 @@ export interface WsFinalEvent {
   mode?: ChatMode;
   confidence?: ConfidenceBreakdown;
   arbitration?: Arbitration;
+  /** Present only for a predictive-modeling turn -- see PredictedOutcome. */
+  predicted_outcome?: PredictedOutcome;
 }
 
 export interface WsErrorEvent {
   type: "error";
   message: string;
+  /** "conversation_gone": this conversation was deleted (from some other
+   * tab/device/session) while this turn's pipeline work was still
+   * running, so the answer couldn't be saved -- see
+   * agents/orchestrator.py's ConversationGone. Absent for every other
+   * error, which is a plain "something went wrong, try again". */
+  code?: "conversation_gone";
 }
 
 export type WsEvent = WsStepEvent | WsFinalEvent | WsErrorEvent | WsMetaEvent | WsTokenEvent;

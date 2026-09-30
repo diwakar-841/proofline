@@ -7,12 +7,51 @@ never has to trust arbitrary JSON from a model.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import math
 import re
 
 from app.agents.llm import call_json, last_model_call
+from app.cache.ttl_lru_cache import TTLLRUCache
 from app.config import settings
 from app.evidence.registry import attach_evidence_ids
+
+# Exact-match cache for GraderAgent.grade_documents, keyed by (query,
+# passage text): "have we already graded this exact passage against this
+# exact question this process's lifetime?" A hit skips the per-passage LLM
+# call below entirely. This recurs more than it sounds like it would --
+# the retrieval-correction loop's transform_query rewrites a weak query and
+# re-retrieves, often surfacing a chunk already graded moments ago; a
+# multi-query variant can fetch a chunk another variant already returned
+# under a different candidate id; and two users (or the same user, twice)
+# asking the same or near-identical question against a shared knowledge
+# base is the common case, not an edge case. GraderAgent is a module-level
+# singleton shared by every concurrent request (see its class docstring),
+# so this cache is too -- TTLLRUCache is internally thread-safe.
+_grade_cache: TTLLRUCache | None = (
+    TTLLRUCache(max_entries=settings.grading_cache_max_entries, ttl_seconds=settings.grading_cache_ttl_seconds)
+    if settings.grading_cache_enabled
+    else None
+)
+
+
+def _grade_cache_key(query: str, content: str) -> str:
+    return hashlib.sha256(f"{query}\x00{content}".encode("utf-8", errors="ignore")).hexdigest()
+
+
+def grading_cache_stats() -> dict:
+    """Summary suitable for /api/system/status -- see main.py."""
+    if _grade_cache is None:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        "entries": len(_grade_cache),
+        "max_entries": _grade_cache.max_entries,
+        "hits": _grade_cache.stats.hits,
+        "misses": _grade_cache.stats.misses,
+        "hit_rate": round(_grade_cache.stats.hit_rate, 3),
+        "evictions": _grade_cache.stats.evictions,
+    }
 
 
 _INJECTION_HYGIENE = (
@@ -77,6 +116,17 @@ class GraderAgent:
 
         def _grade_one(doc: dict) -> tuple[dict, dict | None]:
             content = doc.get("text") or f"[image: {doc.get('caption') or 'no caption'}]"
+            cache_key = _grade_cache_key(query, content) if _grade_cache is not None else None
+            if cache_key is not None:
+                cached = _grade_cache.get(cache_key)
+                if cached is not None:
+                    doc["relevance_score"] = cached["relevance_score"]
+                    doc["relevant"] = cached["relevant"]
+                    doc["grade_reason"] = cached["grade_reason"]
+                    # A cache hit made no model call, so it contributes
+                    # nothing to this turn's model_calls list -- unlike a
+                    # real grading call below.
+                    return doc, None
             try:
                 result = call_json(
                     DOC_GRADE_SYSTEM,
@@ -95,6 +145,19 @@ class GraderAgent:
                     not has_score or doc["relevance_score"] >= settings.relevance_score_threshold
                 )
                 doc["grade_reason"] = str(result.get("reason", ""))[:500]
+                # Only a genuine graded verdict is cached -- not the
+                # fallback-to-rerank-score branch below, which is a
+                # transient grader failure rather than a relevance judgment,
+                # and shouldn't be frozen in the cache for the TTL window.
+                if cache_key is not None:
+                    _grade_cache.put(
+                        cache_key,
+                        {
+                            "relevance_score": doc["relevance_score"],
+                            "relevant": doc["relevant"],
+                            "grade_reason": doc["grade_reason"],
+                        },
+                    )
                 return doc, call_meta
             except Exception:
                 score = _score(doc.get("rerank_score"))

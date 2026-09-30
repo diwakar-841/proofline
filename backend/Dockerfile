@@ -14,6 +14,15 @@ COPY requirements-qdrant.txt .
 RUN pip install --no-cache-dir -r requirements-qdrant.txt
 COPY requirements-ml.txt .
 RUN pip install --no-cache-dir -r requirements-ml.txt
+# Optional dependency for RATE_LIMIT_BACKEND=redis (app/api/rate_limit.py).
+# Previously not installed here at all, so setting that env var in this image
+# could never actually enable distributed rate limiting -- it silently fell
+# back to the per-process limiter with no indication anything was wrong
+# (see app/api/rate_limit.py's now-logged warning for that case). Installing
+# it unconditionally costs one small pure-Python package; the app still
+# works with RATE_LIMIT_BACKEND=memory (the default) either way.
+COPY requirements-redis.txt .
+RUN pip install --no-cache-dir -r requirements-redis.txt
 
 COPY . .
 
