@@ -6,6 +6,22 @@ bounded correction loop before anything is returned, and tabular (CSV)
 uploads get a separate SQL-backed answer path instead of being forced
 through passage retrieval. Originally built to run on Termux (Android).
 
+## Features
+
+- **Self-correcting answers** -- retrieval and drafts are graded, queries are rewritten and
+  unsupported claims are repaired in a bounded loop before an answer is returned.
+- **Live trace** -- the chat streams each graph step over WebSocket so you can watch it work.
+- **Cited, claim-level verification** -- every answer carries citations, a groundedness score and
+  a calibrated confidence figure.
+- **Text, PDF, image and CSV knowledge base** -- CSV uploads are answered through a read-only SQL
+  path (and a prediction agent) instead of passage retrieval.
+- **Accounts with isolated data** -- register, e-mail verification, login, password reset, and
+  per-account documents and chats.
+- **Multi-provider LLM routing** -- OpenAI-compatible, Anthropic and Gemini, with retries, a
+  circuit breaker and an explicit local degraded mode when no provider is reachable.
+- **Operations** -- health/readiness probes, rate limiting, Prometheus metrics, Alembic
+  migrations, Docker Compose, and CI.
+
 ## Architecture
 
 ```
@@ -97,6 +113,28 @@ npm install
 npm run dev
 ```
 
+The app always asks you to sign in. Open `/register`, fill in the form, then enter the 6-digit
+code from the verification e-mail and choose a password. With no e-mail provider configured (the
+default for local development), the code and link are **printed in the backend log** instead of
+being sent, so look for a line starting with `dev-mode email`.
+
+### E-mail (verification codes and password resets)
+
+Delivery order: `RESEND_API_KEY` (HTTPS API, works on hosts that block outbound SMTP), then
+`SMTP_HOST` (with `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`), then the log
+fallback above. `SMTP_FROM_EMAIL` is the sender for both. `ENVIRONMENT=production` refuses to start
+unless one of the first two is set.
+
+### Docker
+
+```bash
+cp .env.example .env    # set at least one LLM provider key
+docker compose up --build
+```
+
+Frontend on http://localhost:5173, backend on http://localhost:8000 (API docs at `/docs`). Compose
+starts Postgres, Qdrant, the backend (which runs `alembic upgrade head` first) and the frontend.
+
 Set `VITE_API_URL` (and `VITE_API_TOKEN` if `API_AUTH_TOKEN` is set on the
 backend) in a `.env` file under `frontend/` if the backend isn't on
 `http://localhost:8000`.
@@ -134,6 +172,15 @@ provider required. Routing/caching/config logic is tested directly
 against plain dicts and fakes rather than through a live FastAPI/DB
 stack; see the docstrings in `tests/test_pipeline_routing.py` and
 `tests/test_websocket.py` for why.
+
+Frontend type-check and production build:
+
+```bash
+cd frontend
+npm run build
+```
+
+Both run on every push through GitHub Actions (`.github/workflows/ci.yml`).
 
 ## Multi-user tenant isolation
 
@@ -176,6 +223,9 @@ specifically:
   app down.
 - `RETRIEVAL_STRATEGY` (`hybrid` | `dense` | `lexical`) controls how
   retrieval combines dense and lexical search.
+- `RESEND_API_KEY` / `SMTP_HOST` choose how verification and reset e-mails are sent (see E-mail
+  above).
+- `ENABLE_ARBITRATION` turns the independent second-verifier pass on or off.
 
 ## Observability
 
