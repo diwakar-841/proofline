@@ -107,6 +107,20 @@ def chat(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+# The stored trace lists every pipeline step (retrieve, grade, generate, ...),
+# not just corrections, so its length says nothing about how much
+# self-correction a run needed. Only these steps are actual corrections: a
+# query rewrite after weak retrieval, or a repaired draft / retried SQL after
+# a failed check.
+CORRECTION_NODES = frozenset({"transform_query", "repair_answer", "sql_repair", "predict_repair"})
+
+
+def count_corrections(trace) -> int:
+    return sum(
+        1 for step in (trace or []) if isinstance(step, dict) and step.get("node") in CORRECTION_NODES
+    )
+
+
 @router.get("/conversations", dependencies=[Depends(require_api_key)])
 def list_conversations(
     limit: int = Query(200, ge=1, le=500),
@@ -166,7 +180,7 @@ def list_conversations(
                 scores.append(m.groundedness_score)
             citations = m.citations or []
             citation_count += len(citations)
-            correction_steps += len(m.correction_trace or [])
+            correction_steps += count_corrections(m.correction_trace)
             for citation in citations:
                 if not isinstance(citation, dict):
                     continue

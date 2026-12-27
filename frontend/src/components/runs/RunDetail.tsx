@@ -36,6 +36,11 @@ function messageSql(message: Message): string[] {
   return queries;
 }
 
+/** Trace steps that are real corrections. The stored trace also lists every
+ * ordinary step (retrieve, grade, generate), so its length is not a count of
+ * corrections. Keep in sync with CORRECTION_NODES in backend/app/api/routes_chat.py. */
+const CORRECTION_NODES = new Set(["transform_query", "repair_answer", "sql_repair", "predict_repair"]);
+
 /** Everything a run's stored messages say about its evidence, computed client-side. */
 function summarize(messages: Message[]) {
   const modalities: Partial<Record<Modality, number>> = {};
@@ -48,7 +53,7 @@ function summarize(messages: Message[]) {
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     answers += 1;
-    corrections += message.correction_trace?.length ?? 0;
+    corrections += (message.correction_trace ?? []).filter((step) => CORRECTION_NODES.has(step.node)).length;
     if (message.verified) verified += 1;
     if (message.groundedness_score !== null && message.groundedness_score !== undefined) scores.push(message.groundedness_score);
     for (const citation of message.citations ?? []) {

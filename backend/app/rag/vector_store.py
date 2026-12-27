@@ -466,6 +466,25 @@ class VectorStore:
             self._matrix_dirty = True
             self._persist_local()
 
+    def has_document(self, document_id: str) -> bool:
+        """True when at least one chunk for `document_id` is in the store.
+
+        A cheap existence check (a filtered count on Qdrant, a scan of the
+        in-process list otherwise) used to confirm that a document the
+        relational database calls "completed" really is searchable.
+        """
+        if self.client is not None:
+            result = self.client.count(
+                collection_name=settings.qdrant_collection,
+                count_filter=qmodels.Filter(
+                    must=[qmodels.FieldCondition(key="document_id", match=qmodels.MatchValue(value=document_id))]
+                ),
+                exact=False,
+            )
+            return result.count > 0
+        with self._lock:
+            return any(item.get("document_id") == document_id for item in self._memory)
+
     def status(self) -> dict:
         with self._lock:
             count = len(self._memory)

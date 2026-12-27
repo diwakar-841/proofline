@@ -22,6 +22,25 @@ through passage retrieval. Originally built to run on Termux (Android).
 - **Operations** -- health/readiness probes, rate limiting, Prometheus metrics, Alembic
   migrations, Docker Compose, and CI.
 
+## Screenshots
+
+| | |
+| :---: | :---: |
+| ![Chat with a grounded answer](docs/screenshots/chat-answer.png) | ![Self-correction trace](docs/screenshots/self-correction-trace.png) |
+| A cited answer, marked **Grounded** after the fact-checker passes it. | A run that caught a wrong draft and repaired it: retrieve, grade, generate, fail the check, repair, pass. |
+| ![Runs](docs/screenshots/runs.png) | ![Insights](docs/screenshots/insights.png) |
+| Every question is kept as an auditable run with its evidence and score. | How often answers needed a correction, and how many citations back them. |
+| ![Knowledge base](docs/screenshots/knowledge-base.png) | ![Chat modes](docs/screenshots/chat-modes.png) |
+| Upload PDFs, text, images or CSV files and search your sources. | Knowledge Base, General or Hybrid mode per question. |
+| ![System](docs/screenshots/system.png) | ![Create account](docs/screenshots/register.png) |
+| Active model routing and the self-correction policy. | Sign-up with e-mail verification, then a password. |
+
+<p align="center"><img src="docs/screenshots/mobile-chat.png" alt="Chat on a phone" width="260"></p>
+
+The screenshots were taken from this repository's own frontend running against its own backend. The
+model behind them was a scripted stand-in and the knowledge base held one small sample handbook, so
+the answers are illustrative. Your own run will show real model output.
+
 ## Architecture
 
 ```

@@ -197,6 +197,24 @@ def _find_existing_document(db: Session, content_hash: str, owner_id: str | None
     )
 
 
+def _is_searchable(existing: Document) -> bool:
+    """Whether a "completed" document's chunks are really in the vector store.
+
+    The relational row and the vector store are two separate stores, and they
+    can drift apart (a deleted or replaced index file, a switched database, a
+    wiped Qdrant volume). Without this check a re-upload of the same bytes was
+    answered "already in your knowledge base" while nothing from the file
+    could be retrieved, and the file could never be repaired by uploading it
+    again. If the store can't be asked, assume the document is fine rather
+    than re-indexing on a transient error.
+    """
+    try:
+        return get_vector_store().has_document(existing.id)
+    except Exception:
+        logger.warning("could not verify vectors for document %s", existing.id, exc_info=True)
+        return True
+
+
 def _mark_failed(db: Session, doc: Document, exc: BaseException) -> None:
     """Record why an ingestion attempt failed and release its quota slot.
 
@@ -224,7 +242,7 @@ def _ingest_document_with_session(
     content_hash = hashlib.sha256(content).hexdigest()
 
     existing = _find_existing_document(db, content_hash, owner_id)
-    if existing is not None and existing.status == "completed":
+    if existing is not None and existing.status == "completed" and _is_searchable(existing):
         return _existing_document_response(existing)
 
     # Reserve the quota slot and the durable ingestion-state row atomically
@@ -234,7 +252,7 @@ def _ingest_document_with_session(
     # Re-check now that we hold the lock: another request for the exact same
     # bytes may have committed a completed row while this one was waiting.
     existing = _find_existing_document(db, content_hash, owner_id)
-    if existing is not None and existing.status == "completed":
+    if existing is not None and existing.status == "completed" and _is_searchable(existing):
         db.commit()  # releases the advisory lock
         return _existing_document_response(existing)
     if existing is not None and existing.status in ("pending", "processing"):
@@ -272,7 +290,16 @@ def _ingest_document_with_session(
     else:
         # existing.status == "failed": a previous attempt for these exact
         # bytes left its row behind. Reuse it instead of accumulating a new
-        # row (and a new quota reservation) for every retry.
+        # row (and a new quota reservation) for every retry. A "completed"
+        # row whose vectors are missing (see _is_searchable) is repaired the
+        # same way: re-indexed under its existing id.
+        if existing.status == "completed":
+            logger.warning("re-indexing %r: its vectors were missing from the vector store", existing.filename)
+            if existing.is_structured and existing.table_name:
+                try:
+                    get_structured_store().drop_table(existing.table_name)
+                except Exception:
+                    logger.warning("could not drop stale table %s", existing.table_name, exc_info=True)
         document_id = existing.id
         doc = existing
         doc.status = "processing"
